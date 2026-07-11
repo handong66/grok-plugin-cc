@@ -1,0 +1,10 @@
+Grok plugin for Claude Code
+
+This project is a derivative work modeled on the Codex plugin for Claude Code
+(https://github.com/openai/codex-plugin-cc), Copyright OpenAI, licensed under
+the Apache License, Version 2.0.
+
+Derived elements include the slash-command contracts, subagent and skill
+structure, prompt templates, review output schema, hook wiring, and the
+per-workspace state layout. The runtime implementation targets the xAI Grok
+CLI's headless mode and was written for this project.

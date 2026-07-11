@@ -1,0 +1,643 @@
+#!/usr/bin/env node
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { tokenize, parseFlags } from "./lib/args.mjs";
+import { collectReviewInput } from "./lib/git.mjs";
+import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
+import { terminateProcessTree } from "./lib/process.mjs";
+import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
+import {
+  fmtDuration,
+  firstLine,
+  renderJobDetail,
+  renderJobList,
+  renderReviewOutput,
+  renderTaskFailure,
+  renderTaskOutput
+} from "./lib/render.mjs";
+import { SESSION_ID_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
+import {
+  findJob,
+  generateJobId,
+  getConfig,
+  listJobs,
+  readJobFile,
+  resolveJobLogFile,
+  resolveStateDir,
+  setConfig,
+  upsertJob,
+  writeJobFile
+} from "./lib/state.mjs";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(SCRIPT_DIR, "..");
+const REVIEW_SCHEMA_PATH = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
+const REVIEW_RULES =
+  "You are running a non-interactive code review job. Never modify files and never run commands with side effects.";
+const SETUP_GUIDANCE =
+  "Install the Grok CLI so the `grok` binary is on PATH, then sign in with `grok login`. Run /grok:setup to re-check.";
+const STATUS_WAIT_POLL_MS = 2000;
+const STATUS_WAIT_DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+
+function print(text) {
+  process.stdout.write(`${text}\n`);
+}
+
+function printJson(payload) {
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+}
+
+function claudeSessionId() {
+  return process.env[SESSION_ID_ENV] || null;
+}
+
+function requireGrokReady({ asJson }) {
+  const availability = getGrokAvailability();
+  if (availability.available && availability.authenticated) {
+    return availability;
+  }
+  const reason = availability.available
+    ? "Grok is installed but not signed in. Run `grok login` (or `!grok login` from Claude Code)."
+    : `Grok CLI not found. ${SETUP_GUIDANCE}`;
+  if (asJson) {
+    printJson({ ok: false, reason, setupRequired: true });
+  } else {
+    print(`${reason}\nThen retry, or run /grok:setup for a full readiness report.`);
+  }
+  process.exitCode = 1;
+  return null;
+}
+
+function loadReviewSchema() {
+  return JSON.parse(fs.readFileSync(REVIEW_SCHEMA_PATH, "utf8"));
+}
+
+async function executeJob({ kind, cwd, grokOptions, promptPreview, model = null, effort = null }) {
+  const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
+  const logFile = resolveJobLogFile(cwd, jobId);
+
+  upsertJob(cwd, {
+    id: jobId,
+    kind,
+    status: "running",
+    cwd,
+    sessionId: claudeSessionId(),
+    model,
+    effort,
+    promptPreview: firstLine(promptPreview, 160),
+    logFile,
+    startedAt: new Date().toISOString()
+  });
+
+  const outcome = await runGrok(grokOptions, {
+    cwd,
+    logFile,
+    onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
+  });
+
+  const parsed = outcome.parsed ?? {};
+  // grok reports usage errors (e.g. an invalid --reasoning-effort) as an
+  // {"type":"error"} payload with exit code 0; treat those as failures.
+  const grokError = parsed.type === "error" ? (parsed.message ?? "unknown grok error") : null;
+  const ok =
+    outcome.exitCode === 0 && typeof parsed.text === "string" && !outcome.spawnError && !grokError;
+  const payload = {
+    kind,
+    errorMessage: grokError,
+    rawOutput: parsed.text ?? outcome.stdout ?? "",
+    structuredOutput: parsed.structuredOutput ?? null,
+    stopReason: parsed.stopReason ?? null,
+    grokSessionId: parsed.sessionId ?? null,
+    exitCode: outcome.exitCode,
+    spawnError: outcome.spawnError,
+    stderrTail: outcome.stderrTail,
+    durationMs: outcome.durationMs
+  };
+
+  // `cancel` (or session teardown) may have marked the job while grok was
+  // being killed; that terminal state wins over the exit-code verdict.
+  const wasCancelled = findJob(cwd, jobId)?.status === "cancelled";
+  const job = {
+    id: jobId,
+    kind,
+    status: wasCancelled ? "cancelled" : ok ? "completed" : "failed",
+    grokSessionId: payload.grokSessionId,
+    durationMs: outcome.durationMs,
+    endedAt: new Date().toISOString(),
+    summary: wasCancelled
+      ? "cancelled by user"
+      : ok
+        ? payload.structuredOutput?.verdict
+          ? firstLine(`${payload.structuredOutput.verdict}: ${payload.structuredOutput.summary ?? ""}`, 120)
+          : firstLine(payload.rawOutput, 120)
+        : `failed (exit ${outcome.exitCode ?? "?"})`
+  };
+
+  const fullJob = { ...findJob(cwd, jobId), ...job };
+  payload.rendered = ok
+    ? kind === "task"
+      ? renderTaskOutput(fullJob, payload)
+      : renderReviewOutput(fullJob, payload)
+    : renderTaskFailure(fullJob, payload);
+
+  writeJobFile(cwd, jobId, payload);
+  upsertJob(cwd, job);
+
+  return { ok, jobId, job: fullJob, payload };
+}
+
+async function commandTask(tokens) {
+  const { flags, rest, errors } = parseFlags(tokens, {
+    valueFlags: ["--model", "--effort"],
+    booleanFlags: ["--json", "--write", "--read-only", "--resume-last", "--wait", "--background"]
+  });
+  const asJson = flags.has("--json");
+  if (errors.length > 0) {
+    print(`Invalid arguments: ${errors.join("; ")}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const taskText = rest.join(" ").trim();
+  if (!taskText) {
+    print("No task text provided. Tell Grok what to investigate, fix, or continue.");
+    process.exitCode = 1;
+    return;
+  }
+
+  if (!requireGrokReady({ asJson })) {
+    return;
+  }
+
+  const cwd = process.cwd();
+  // Read-only unless the caller explicitly requested a write-capable run.
+  const readOnly = flags.has("--read-only") || !flags.has("--write");
+
+  let resumeSessionId = null;
+  if (flags.has("--resume-last")) {
+    const candidate = listJobs(cwd).find((job) => job.grokSessionId);
+    if (candidate) {
+      resumeSessionId = candidate.grokSessionId;
+    } else {
+      print("No previous Grok session found for this repository; starting a fresh run.");
+    }
+  }
+
+  const { ok, jobId, payload } = await executeJob({
+    kind: "task",
+    cwd,
+    model: flags.get("--model") ?? null,
+    effort: flags.get("--effort") ?? null,
+    promptPreview: taskText,
+    grokOptions: {
+      prompt: taskText,
+      model: flags.get("--model") ?? null,
+      effort: flags.get("--effort") ?? null,
+      resumeSessionId,
+      readOnly,
+      alwaysApprove: !readOnly
+    }
+  });
+
+  if (asJson) {
+    printJson({
+      ok,
+      jobId,
+      rawOutput: payload.rawOutput,
+      grokSessionId: payload.grokSessionId,
+      exitCode: payload.exitCode,
+      errorMessage: payload.errorMessage ?? undefined,
+      stderrTail: ok ? undefined : payload.stderrTail
+    });
+  } else {
+    print(payload.rendered);
+  }
+  if (!ok) {
+    process.exitCode = 1;
+  }
+}
+
+async function commandReview(tokens, { adversarial }) {
+  const { flags, rest, errors } = parseFlags(tokens, {
+    valueFlags: ["--base", "--scope"],
+    booleanFlags: ["--json", "--wait", "--background"]
+  });
+  if (errors.length > 0) {
+    print(`Invalid arguments: ${errors.join("; ")}`);
+    process.exitCode = 1;
+    return;
+  }
+  const asJson = flags.has("--json");
+  if (!requireGrokReady({ asJson })) {
+    return;
+  }
+
+  const cwd = process.cwd();
+  let reviewInput;
+  try {
+    reviewInput = collectReviewInput(cwd, {
+      base: flags.get("--base") ?? null,
+      scope: flags.get("--scope") ?? "auto"
+    });
+  } catch (error) {
+    print(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+    return;
+  }
+
+  if (reviewInput.isEmpty) {
+    print(`Nothing to review: no changes found for ${reviewInput.label}.`);
+    return;
+  }
+
+  const focus = adversarial ? rest.join(" ").trim() : "";
+  const templateName = adversarial ? "adversarial-review" : "review";
+  const template = loadPromptTemplate(ROOT_DIR, templateName);
+  const prompt = interpolateTemplate(template, {
+    TARGET_LABEL: reviewInput.label,
+    REVIEW_INPUT: reviewInput.input,
+    USER_FOCUS: focus || "(none provided)"
+  });
+
+  const { ok, payload } = await executeJob({
+    kind: adversarial ? "adversarial-review" : "review",
+    cwd,
+    promptPreview: adversarial
+      ? `adversarial review of ${reviewInput.label}${focus ? `: ${focus}` : ""}`
+      : `review of ${reviewInput.label}`,
+    grokOptions: {
+      prompt,
+      readOnly: true,
+      verbatim: true,
+      rules: REVIEW_RULES,
+      jsonSchema: loadReviewSchema()
+    }
+  });
+
+  if (asJson) {
+    printJson({ ok, review: payload.structuredOutput, rawOutput: payload.rawOutput });
+  } else {
+    print(payload.rendered);
+  }
+  if (!ok) {
+    process.exitCode = 1;
+  }
+}
+
+function commandSetup(tokens) {
+  const { flags } = parseFlags(tokens, {
+    booleanFlags: ["--json", "--enable-review-gate", "--disable-review-gate"]
+  });
+  const cwd = process.cwd();
+
+  if (flags.has("--enable-review-gate")) {
+    setConfig(cwd, "stopReviewGate", true);
+  }
+  if (flags.has("--disable-review-gate")) {
+    setConfig(cwd, "stopReviewGate", false);
+  }
+
+  const availability = getGrokAvailability();
+  const gateEnabled = Boolean(getConfig(cwd).stopReviewGate);
+  const report = {
+    ok: availability.available && availability.authenticated,
+    grokAvailable: availability.available,
+    authenticated: Boolean(availability.authenticated),
+    version: availability.version ?? null,
+    defaultModel: availability.defaultModel ?? null,
+    stopReviewGate: gateEnabled,
+    nodeVersion: process.version,
+    stateDir: resolveStateDir(cwd),
+    guidance: availability.available
+      ? availability.authenticated
+        ? null
+        : "Run `!grok login` to sign in with your grok.com or xAI account."
+      : SETUP_GUIDANCE
+  };
+
+  if (flags.has("--json")) {
+    printJson(report);
+    return;
+  }
+
+  const lines = [];
+  lines.push(
+    availability.available
+      ? `Grok CLI: ready (${availability.version})`
+      : `Grok CLI: NOT FOUND. ${SETUP_GUIDANCE}`
+  );
+  if (availability.available) {
+    lines.push(
+      availability.authenticated
+        ? `Authentication: signed in${availability.defaultModel ? ` (default model ${availability.defaultModel})` : ""}`
+        : "Authentication: not signed in. Run `!grok login`."
+    );
+  }
+  lines.push(`Node: ${process.version}`);
+  lines.push(
+    `Stop-time review gate: ${gateEnabled ? "enabled" : "disabled"} (toggle with /grok:setup --enable-review-gate | --disable-review-gate)`
+  );
+  print(lines.join("\n"));
+}
+
+function pickJob(cwd, jobId, predicate) {
+  if (jobId) {
+    return findJob(cwd, jobId);
+  }
+  return listJobs(cwd).find(predicate) ?? null;
+}
+
+function readLogTail(logFile, maxLines = 20) {
+  if (!logFile || !fs.existsSync(logFile)) {
+    return "";
+  }
+  try {
+    const content = fs.readFileSync(logFile, "utf8");
+    return content.split(/\r?\n/).filter(Boolean).slice(-maxLines).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function commandStatus(tokens) {
+  const { flags, rest } = parseFlags(tokens, {
+    valueFlags: ["--timeout-ms"],
+    booleanFlags: ["--json", "--all", "--wait"]
+  });
+  const cwd = process.cwd();
+  const jobId = rest[0] ?? null;
+
+  if (jobId) {
+    let job = findJob(cwd, jobId);
+    if (!job) {
+      print(`No job found with id ${jobId}.`);
+      process.exitCode = 1;
+      return;
+    }
+    if (flags.has("--wait")) {
+      const timeoutMs = Number(flags.get("--timeout-ms")) || STATUS_WAIT_DEFAULT_TIMEOUT_MS;
+      const deadline = Date.now() + timeoutMs;
+      while ((job.status === "running" || job.status === "queued") && Date.now() < deadline) {
+        await sleep(STATUS_WAIT_POLL_MS);
+        job = findJob(cwd, jobId) ?? job;
+      }
+    }
+    const payload = readJobFile(cwd, jobId);
+    if (flags.has("--json")) {
+      printJson({ job, hasResult: Boolean(payload) });
+    } else {
+      print(renderJobDetail(job, payload, readLogTail(job.logFile)));
+    }
+    return;
+  }
+
+  const sessionId = claudeSessionId();
+  const jobs = listJobs(cwd).filter(
+    (job) => flags.has("--all") || !sessionId || !job.sessionId || job.sessionId === sessionId
+  );
+  if (flags.has("--json")) {
+    printJson({ jobs });
+  } else {
+    print(renderJobList(jobs, { gateEnabled: Boolean(getConfig(cwd).stopReviewGate) }));
+  }
+}
+
+function commandResult(tokens) {
+  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json"] });
+  const cwd = process.cwd();
+  const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
+    ["completed", "failed"].includes(candidate.status)
+  );
+
+  if (!job) {
+    print(
+      rest[0]
+        ? `No job found with id ${rest[0]}.`
+        : "No finished Grok job found for this repository. Check /grok:status for running jobs."
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const payload = readJobFile(cwd, job.id);
+  if (!payload) {
+    if (job.status === "running" || job.status === "queued") {
+      print(`Job ${job.id} is still ${job.status}. Check /grok:status ${job.id} for progress.`);
+    } else {
+      print(`No stored output for job ${job.id} (status: ${job.status}).`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  if (flags.has("--json")) {
+    printJson({ job, payload: { ...payload, rendered: undefined } });
+  } else {
+    print(payload.rendered ?? String(payload.rawOutput ?? "").trim() ?? "[no output stored]");
+  }
+}
+
+function commandCancel(tokens) {
+  const { rest } = parseFlags(tokens, { booleanFlags: [] });
+  const cwd = process.cwd();
+  const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
+    ["running", "queued"].includes(candidate.status)
+  );
+
+  if (!job) {
+    print(rest[0] ? `No job found with id ${rest[0]}.` : "No running Grok job to cancel.");
+    process.exitCode = rest[0] ? 1 : 0;
+    return;
+  }
+  if (!["running", "queued"].includes(job.status)) {
+    print(`Job ${job.id} is already ${job.status}; nothing to cancel.`);
+    return;
+  }
+
+  const terminated = terminateProcessTree(job.childPid ?? Number.NaN);
+  upsertJob(cwd, {
+    id: job.id,
+    status: "cancelled",
+    endedAt: new Date().toISOString(),
+    summary: "cancelled by user"
+  });
+  print(
+    terminated
+      ? `Cancelled job ${job.id}.`
+      : `Marked job ${job.id} as cancelled (its process had already exited).`
+  );
+}
+
+function commandTaskResumeCandidate(tokens) {
+  const { flags } = parseFlags(tokens, { booleanFlags: ["--json"] });
+  const cwd = process.cwd();
+  const sessionId = claudeSessionId();
+  const candidates = listJobs(cwd).filter(
+    (job) => job.kind === "task" && job.status === "completed" && job.grokSessionId
+  );
+  const candidate = candidates.find((job) => sessionId && job.sessionId === sessionId) ?? candidates[0] ?? null;
+
+  const report = candidate
+    ? {
+        available: true,
+        jobId: candidate.id,
+        grokSessionId: candidate.grokSessionId,
+        endedAt: candidate.endedAt ?? candidate.updatedAt ?? null,
+        promptPreview: candidate.promptPreview ?? null
+      }
+    : { available: false };
+
+  if (flags.has("--json")) {
+    printJson(report);
+  } else {
+    print(
+      report.available
+        ? `Resumable Grok thread: ${report.grokSessionId} (from job ${report.jobId}: ${report.promptPreview ?? ""})`
+        : "No resumable Grok thread for this repository."
+    );
+  }
+}
+
+function extractImportedSessionId(stdout) {
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const candidates = [];
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) {
+      continue;
+    }
+    try {
+      const event = JSON.parse(trimmed);
+      for (const key of ["sessionId", "session_id", "importedSessionId", "id"]) {
+        const value = event?.[key];
+        if (typeof value === "string" && uuidPattern.test(value)) {
+          candidates.push(value);
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  return candidates.at(-1) ?? null;
+}
+
+function commandTransfer(tokens) {
+  const { flags } = parseFlags(tokens, { valueFlags: ["--source"] });
+  if (!requireGrokReady({ asJson: false })) {
+    return;
+  }
+
+  const source = flags.get("--source") ?? process.env[TRANSCRIPT_PATH_ENV] ?? null;
+  if (!source) {
+    print(
+      "No Claude transcript path available. Pass --source <path-to-claude-session.jsonl> (the SessionStart hook normally supplies this automatically after a plugin reload)."
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const resolved = path.resolve(source);
+  const projectsRoot = path.join(os.homedir(), ".claude", "projects");
+  if (!resolved.startsWith(`${projectsRoot}${path.sep}`)) {
+    print(`The transfer source must live under ${projectsRoot}. Got: ${resolved}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!fs.existsSync(resolved) || !resolved.endsWith(".jsonl")) {
+    print(`Transfer source not found or not a .jsonl transcript: ${resolved}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const result = spawnSync("grok", ["import", resolved, "--json"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    timeout: 120_000
+  });
+
+  if (result.error || result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || result.error?.message || "").trim();
+    print(`grok import failed.${detail ? `\n${detail}` : ""}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const importedSessionId = extractImportedSessionId(result.stdout);
+  const lines = ["Imported this Claude Code session into Grok."];
+  if (importedSessionId) {
+    lines.push(`Grok session: ${importedSessionId}`);
+    lines.push(`Continue it in Grok with: grok --resume ${importedSessionId}`);
+    lines.push(
+      "Note: the first resume right after an import can occasionally return an empty response while the session syncs; just retry."
+    );
+  } else {
+    lines.push("Import output:", String(result.stdout ?? "").trim());
+    lines.push("Pick the imported session from `grok sessions list` and continue with `grok --resume <id>`.");
+  }
+  print(lines.join("\n"));
+}
+
+function commandHelp() {
+  print(
+    [
+      "grok-companion — helper runtime for the Grok Claude Code plugin",
+      "",
+      "Subcommands:",
+      "  setup [--json] [--enable-review-gate|--disable-review-gate]",
+      "  task [--json] [--model <m>] [--effort <e>] [--write|--read-only] [--resume-last] <task text>",
+      "  review [--base <ref>] [--scope auto|working-tree|branch]",
+      "  adversarial-review [--base <ref>] [--scope ...] [focus text]",
+      "  status [job-id] [--all] [--wait] [--timeout-ms <ms>] [--json]",
+      "  result [job-id] [--json]",
+      "  cancel [job-id]",
+      "  task-resume-candidate [--json]",
+      "  transfer [--source <claude-jsonl>]"
+    ].join("\n")
+  );
+}
+
+async function main() {
+  const [, , subcommand, ...restArgv] = process.argv;
+  // Slash commands forward `$ARGUMENTS` as one string that needs tokenizing;
+  // programmatic callers (like the stop gate) pass pre-split argv whose
+  // elements — especially multi-line prompts — must stay verbatim.
+  const tokens = restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? "");
+
+  switch (subcommand) {
+    case "setup":
+      return commandSetup(tokens);
+    case "task":
+      return commandTask(tokens);
+    case "review":
+      return commandReview(tokens, { adversarial: false });
+    case "adversarial-review":
+      return commandReview(tokens, { adversarial: true });
+    case "status":
+      return commandStatus(tokens);
+    case "result":
+      return commandResult(tokens);
+    case "cancel":
+      return commandCancel(tokens);
+    case "task-resume-candidate":
+      return commandTaskResumeCandidate(tokens);
+    case "transfer":
+      return commandTransfer(tokens);
+    default:
+      return commandHelp();
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  process.exitCode = 1;
+});

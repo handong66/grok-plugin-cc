@@ -1,0 +1,21 @@
+{
+  "name": "grok-plugin-cc",
+  "owner": {
+    "name": "domo"
+  },
+  "metadata": {
+    "description": "Grok plugins to use in Claude Code for delegation and code review.",
+    "version": "0.1.1"
+  },
+  "plugins": [
+    {
+      "name": "grok",
+      "description": "Use Grok from Claude Code to review code or delegate tasks.",
+      "version": "0.1.1",
+      "author": {
+        "name": "domo"
+      },
+      "source": "./plugins/grok"
+    }
+  ]
+}
