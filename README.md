@@ -22,12 +22,16 @@ Grok CLI's native headless mode.
 
 ## Install
 
-Add the marketplace in Claude Code (local checkout or GitHub form once published):
+Add the marketplace in Claude Code:
+
+```bash
+/plugin marketplace add handong66/grok-plugin-cc
+```
+
+or from a local checkout:
 
 ```bash
 /plugin marketplace add /path/to/grok-plugin-cc
-# or, after pushing this repo to GitHub:
-/plugin marketplace add <owner>/grok-plugin-cc
 ```
 
 Install the plugin:
