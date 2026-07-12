@@ -7,6 +7,8 @@ they already have. It mirrors the command surface of OpenAI's
 [Codex plugin for Claude Code](https://github.com/openai/codex-plugin-cc), rebuilt on top of the
 Grok CLI's native headless mode.
 
+Project write-up: [han-dong.link/en/work/grok-plugin-cc](https://han-dong.link/en/work/grok-plugin-cc)
+
 ## What You Get
 
 - `/grok:review` for a normal read-only Grok review
