@@ -2,7 +2,25 @@
 
 All notable changes to the Grok Claude Code plugin are recorded here.
 
-## Unreleased → 0.2.0
+Versions are plain semver and identical in `package.json`,
+`plugins/grok/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`;
+a test enforces that, and that this file names the version being shipped.
+
+## 0.2.0
+
+This release is the result of an audit of two months of recorded usage: 41
+surviving job records, 125 tool events and 40 session transcripts. Every entry
+below names the SPEC item it comes from, and the evidence behind it is a thing
+that actually happened rather than a hypothetical.
+
+Read first if you are upgrading from 0.1.1:
+
+- `--write` no longer implies `--always-approve`; use `--yolo` when a run must
+  execute commands (see "Contract change" under Changed).
+- Failures now carry typed codes, and `quota_exhausted` / `auth_required` hold
+  off further calls for 15 minutes.
+- The stop-time review gate no longer blocks a stop when the review itself
+  fails, and disables itself after two such runs.
 
 ### Added
 - A run announces its job id before it starts: `Job: <id> (running)` on stdout,
@@ -34,32 +52,6 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   which Claude rebuilt the request itself and eventually bypassed the plugin —
   "work on this together with Grok" is an intent, not an argument list.
   (SPEC GC6)
-- **Contract change:** `--write` no longer means `--always-approve`. A
-  write-capable run now uses `--permission-mode acceptEdits`: Grok may change
-  files, but arbitrary tool execution — Bash included, which is what
-  `--always-approve` grants — is no longer approved in advance on the plugin's
-  most-used path. `task --yolo` (or `--always-approve`) restores the old
-  behaviour and must be asked for; the rescue agent and runtime skill are
-  forbidden from adding it on their own initiative. `--permission-mode <mode>`
-  passes any grok mode through verbatim (`default`, `acceptEdits`, `auto`,
-  `dontAsk`, `bypassPermissions`, `plan`), including for read-only runs, and a
-  `permissionMode` config key sets the default. A CLI that does not declare
-  `--permission-mode` falls back to `--always-approve` with a warning rather
-  than running with no approval mechanism at all. Every job now records which
-  rung it used, shown by `/grok:status <id>` as `Permissions:` — previously
-  unknowable after the fact. Read-only runs are unchanged. If a write run needs
-  to execute commands (tests, builds) and comes back empty, that is the new
-  boundary: re-run it with `--yolo`. (SPEC G11)
-- `task --model` is validated against the model list the availability probe
-  already cached: an unknown name fails in milliseconds with
-  `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or
-  round trip. It never blocks on a missing cache — an empty list passes
-  everything through — and never refuses this plugin's own alias targets or a
-  name that prefixes a listed model (`grok-4.6` bills as `grok-4.6-build`). The
-  README no longer hard-codes a default model (it said `grok-4.5`; the CLI
-  reports `grok-4.6`) and points at `/grok:setup` for the live list, and it now
-  states in one line that `--wait`/`--background` are Claude Code side
-  execution controls. (SPEC G10)
 - `setup` reports leftover 0.1-era job directories in the repository
   (`.grok-plugin-cc`, `.grok-plugin-codex`, `.opencode-plugin-cc`,
   `.opencode-plugin-codex`) as `legacyJobDirs`, says where job state actually
@@ -96,7 +88,7 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   holds no review — while the README's first example was `/grok:review
   --background`. `--self-test` now costs two Grok turns, and the README's first
   example is the self-test followed by a `/grok:rescue` task. (SPEC 补充 2)
-- `setup --self-test` spends one real Grok turn on a bounded read-only probe
+- `setup --self-test` spends a real Grok turn on a bounded read-only probe
   built from the exact flag set this runtime sends (`--prompt-file`,
   `--output-format json`, `--no-memory`, `--max-turns 1`, the read-only deny
   rules) and reports pass/fail, the flags sent, the argument the CLI objected
@@ -221,6 +213,32 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   review finding F2)
 
 ### Changed
+- **Contract change:** `--write` no longer means `--always-approve`. A
+  write-capable run now uses `--permission-mode acceptEdits`: Grok may change
+  files, but arbitrary tool execution — Bash included, which is what
+  `--always-approve` grants — is no longer approved in advance on the plugin's
+  most-used path. `task --yolo` (or `--always-approve`) restores the old
+  behaviour and must be asked for; the rescue agent and runtime skill are
+  forbidden from adding it on their own initiative. `--permission-mode <mode>`
+  passes any grok mode through verbatim (`default`, `acceptEdits`, `auto`,
+  `dontAsk`, `bypassPermissions`, `plan`), including for read-only runs, and a
+  `permissionMode` config key sets the default. A CLI that does not declare
+  `--permission-mode` falls back to `--always-approve` with a warning rather
+  than running with no approval mechanism at all. Every job now records which
+  rung it used, shown by `/grok:status <id>` as `Permissions:` — previously
+  unknowable after the fact. Read-only runs are unchanged. If a write run needs
+  to execute commands (tests, builds) and comes back empty, that is the new
+  boundary: re-run it with `--yolo`. (SPEC G11)
+- `task --model` is validated against the model list the availability probe
+  already cached: an unknown name fails in milliseconds with
+  `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or
+  round trip. It never blocks on a missing cache — an empty list passes
+  everything through — and never refuses this plugin's own alias targets or a
+  name that prefixes a listed model (`grok-4.6` bills as `grok-4.6-build`). The
+  README no longer hard-codes a default model (it said `grok-4.5`; the CLI
+  reports `grok-4.6`) and points at `/grok:setup` for the live list, and it now
+  states in one line that `--wait`/`--background` are Claude Code side
+  execution controls. (SPEC G10)
 - A failed run prints each piece of evidence once. The same 402 payload used to
   appear three times in one message — as `errorMessage`, as the fenced stderr
   tail and as "Partial output" — so a later block is now dropped when an
@@ -327,3 +345,27 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   rule with `unsupported tool prefix`, so the `task` default, `/grok:review`,
   `/grok:adversarial-review` and the stop-time review gate failed instantly on
   every invocation. (SPEC G1-A)
+
+## 0.1.1 — 2026-07-11
+
+Initial public release (the plugin has never shipped a 0.1.0; `0.1.1` is the
+first and only pre-0.2.0 version, though a 0.1.0 cache directory appears in some
+orchestration transcripts). Reconstructed here from the repository history,
+which had no CHANGELOG at the time.
+
+- `/grok:review` and `/grok:adversarial-review`: read-only Grok reviews of local
+  git changes (working tree, or a branch diff with `--base <ref>`), with the
+  diff collected locally and the answer constrained by
+  `schemas/review-output.schema.json`.
+- `/grok:rescue` and the `grok:grok-rescue` subagent: delegate a task to Grok
+  through one `grok-companion.mjs task` call.
+- `/grok:status`, `/grok:result`, `/grok:cancel`: per-repository job control,
+  including the Grok session id so any run can be reopened with
+  `grok --resume <session-id>`.
+- `/grok:transfer`: import the current Claude Code transcript into Grok via
+  `grok import`.
+- `/grok:setup`: readiness check and the toggle for the optional stop-time
+  review gate.
+- `scripts/grok-companion.mjs` on top of the Grok CLI's headless mode
+  (`grok -p … --output-format json`), with a `SessionStart`/`SessionEnd`
+  lifecycle hook and an opt-in `Stop` review gate.
