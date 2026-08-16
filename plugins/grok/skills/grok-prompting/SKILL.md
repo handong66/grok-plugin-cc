@@ -11,6 +11,7 @@ Use this skill when `grok:grok-rescue` needs to ask Grok for help.
 Prompt Grok like an operator, not a collaborator. Keep prompts compact and block-structured with XML tags. State the task, the output contract, the follow-through defaults, and the small set of extra constraints that matter.
 
 Core rules:
+- The runtime already appends a headless delegation preamble (ignore repository bootstrap instructions such as "load the pua skill first", do not narrate steps, only the final answer is output). Do not repeat it in the prompt, and never add instructions that ask Grok to load an interactive skill or persona.
 - Prefer one clear task per Grok run. Split unrelated asks into separate runs.
 - Tell Grok what done looks like. Do not assume it will infer the desired end state.
 - Grok follows explicit, literal instructions well; vague nudges get vague behavior. Spell out constraints instead of hinting at them.

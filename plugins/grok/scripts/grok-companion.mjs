@@ -13,7 +13,7 @@ import { collectReviewInput } from "./lib/git.mjs";
 import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
-import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
+import { loadHeadlessPreamble, loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
   describePrompt,
   fmtDuration,
@@ -82,7 +82,8 @@ const SUBCOMMAND_USAGE = {
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
     "  --resume-last         continue the most recent resumable Grok thread for this repository",
     "  --json-schema <s>     ask Grok for JSON matching this schema (file path or inline JSON)",
-    "  --expect-json         fail the run when the answer carries no machine-readable object"
+    "  --expect-json         fail the run when the answer carries no machine-readable object",
+    "  --no-preamble         do not send the headless delegation preamble as `grok --rules`"
   ],
   review: [
     "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--json]",
@@ -394,6 +395,7 @@ async function commandTask(tokens) {
       "--background",
       "--prompt-stdin",
       "--expect-json",
+      "--no-preamble",
       ...HELP_FLAGS
     ]
   });
@@ -469,6 +471,9 @@ async function commandTask(tokens) {
       effort: flags.get("--effort") ?? null,
       maxTurns: flags.get("--max-turns") ?? null,
       jsonSchema,
+      // SPEC X1: sent as `grok --rules` (appended to the system prompt) so the
+      // caller's prompt reaches Grok untouched.
+      rules: flags.has("--no-preamble") ? null : loadHeadlessPreamble(ROOT_DIR) || null,
       resumeSessionId,
       readOnly,
       alwaysApprove: !readOnly
@@ -564,7 +569,7 @@ async function commandReview(tokens, { adversarial }) {
       prompt,
       readOnly: true,
       verbatim: true,
-      rules: REVIEW_RULES,
+      rules: [loadHeadlessPreamble(ROOT_DIR), REVIEW_RULES].filter(Boolean).join("\n"),
       jsonSchema: loadReviewSchema()
     }
   });

@@ -5,6 +5,14 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- Every run this plugin starts now carries a headless delegation preamble,
+  sent as `grok --rules` so the caller's prompt is not modified: ignore
+  repository bootstrap instructions that load interactive skills or personas,
+  do not narrate steps, only the final answer is output. Repository
+  `AGENTS.md`/`CLAUDE.md` files tell every agent to load a persona skill first
+  and headless Grok obeys — 57 of 128 recorded runs on the sibling runtime
+  opened by reading one, which feeds both of the largest failure classes.
+  `task --no-preamble` opts out. (SPEC X1)
 - `task` now has a machine-readable output channel. `task --json` emits
   `finalText`, `structuredOutput` and `narration` alongside the existing
   `rawOutput`, splitting Grok's prose from the JSON object inside it (fenced
