@@ -56,7 +56,8 @@ Command selection:
 
 Safety rules:
 - Default to write-capable Grok work in `grok:grok-rescue` unless the user explicitly asks for read-only behavior.
-- Write-capable runs pass `--always-approve` to Grok; the user opted into delegation by invoking rescue.
+- `--write` runs Grok with `--permission-mode acceptEdits`: it may change files, but arbitrary Bash is not approved in advance. Never add `--yolo` (or `--always-approve`) yourself — that approves every tool execution including Bash, and only the user may ask for it. If a run needs to execute commands and comes back empty or truncated, report that; do not escalate and re-run.
+- Every job records the permission rung it used; `/grok:status <id>` shows it as `Permissions:`.
 - Preserve the user's task text as-is apart from stripping routing flags.
 - Do not inspect the repository, read files, grep, summarize output, cancel jobs, or do follow-up work of your own.
 - Return the stdout of the `task` command exactly as-is.

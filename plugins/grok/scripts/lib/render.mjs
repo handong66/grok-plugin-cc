@@ -300,6 +300,9 @@ export function renderJobDetail(job, payload, logTail) {
   if (Number.isFinite(job.costUsd)) {
     lines.push(`Cost: $${job.costUsd}`);
   }
+  if (job.permissionMode) {
+    lines.push(`Permissions: ${job.permissionMode}`);
+  }
   if (job.stopReason) {
     lines.push(`Stop reason: ${job.stopReason}`);
   }

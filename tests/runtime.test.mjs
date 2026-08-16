@@ -26,7 +26,7 @@ test("setup --json reports a ready fake grok", () => {
   assert.ok(report.stateDir.startsWith(fake.stateDir), `state dir was ${report.stateDir}`);
 });
 
-test("task --write auto-approves and stores a resumable job", () => {
+test("task --write allows edits and stores a resumable job", () => {
   const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "answer from fake" } });
   const cwd = makeTempGitRepo();
 
@@ -38,7 +38,10 @@ test("task --write auto-approves and stores a resumable job", () => {
   assert.equal(payload.grokSessionId, "01a00943-0000-7000-8000-0000feedface");
 
   const runArgs = readRunArgs(fake);
-  assert.ok(runArgs.includes("--always-approve"), `expected --always-approve in ${runArgs}`);
+  // SPEC G11: --write is `--permission-mode acceptEdits` now; --always-approve
+  // (which approves Bash too) has to be asked for with --yolo.
+  assert.equal(valueAfter(runArgs, "--permission-mode"), "acceptEdits", `unexpected argv: ${runArgs}`);
+  assert.ok(!runArgs.includes("--always-approve"), `expected no --always-approve in ${runArgs}`);
   assert.equal(sentPrompt(fake), "do the thing");
 
   // status/result read the stored job back

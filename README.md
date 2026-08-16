@@ -141,8 +141,11 @@ Notes:
   available names instead of after a round trip
 - `fast` and `composer` map to `grok-composer-2.5-fast`
 - `--effort` passes through to `grok --reasoning-effort`
-- rescue runs are write-capable by default (`--always-approve`); say "read-only" if you only want
-  diagnosis
+- rescue runs are write-capable by default, at `--permission-mode acceptEdits`: Grok may change
+  files, but arbitrary shell commands are not approved in advance. Say "read-only" if you only want
+  diagnosis. Add `--yolo` when the run genuinely needs to run commands (tests, builds) — that is
+  `--always-approve`, which approves every tool execution including Bash
+- every job records which permission level it ran at; `/grok:status <id>` shows it
 - follow-up rescue requests can continue the latest Grok session in the repo (`--resume`),
   because every job records its Grok session ID
 

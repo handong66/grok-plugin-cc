@@ -20,6 +20,22 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- **Contract change:** `--write` no longer means `--always-approve`. A
+  write-capable run now uses `--permission-mode acceptEdits`: Grok may change
+  files, but arbitrary tool execution — Bash included, which is what
+  `--always-approve` grants — is no longer approved in advance on the plugin's
+  most-used path. `task --yolo` (or `--always-approve`) restores the old
+  behaviour and must be asked for; the rescue agent and runtime skill are
+  forbidden from adding it on their own initiative. `--permission-mode <mode>`
+  passes any grok mode through verbatim (`default`, `acceptEdits`, `auto`,
+  `dontAsk`, `bypassPermissions`, `plan`), including for read-only runs, and a
+  `permissionMode` config key sets the default. A CLI that does not declare
+  `--permission-mode` falls back to `--always-approve` with a warning rather
+  than running with no approval mechanism at all. Every job now records which
+  rung it used, shown by `/grok:status <id>` as `Permissions:` — previously
+  unknowable after the fact. Read-only runs are unchanged. If a write run needs
+  to execute commands (tests, builds) and comes back empty, that is the new
+  boundary: re-run it with `--yolo`. (SPEC G11)
 - `task --model` is validated against the model list the availability probe
   already cached: an unknown name fails in milliseconds with
   `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or

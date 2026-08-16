@@ -37,6 +37,14 @@ const SIGNED_IN_MARKERS = /logged in|signed in/i;
 const READ_ONLY_DENY_RULES = ["Write", "Edit", "MultiEdit"];
 export const READ_ONLY_DEGRADED_WARNING =
   "read-only enforcement degraded: this grok build does not declare `--deny`, so the run carries no explicit tool denial (it is still not auto-approved). Run /grok:setup to check the installed CLI.";
+// SPEC G11: a write-capable run used to mean `--always-approve`, whose own help
+// text is "Auto-approve all tool executions" — Bash included — with no step in
+// between. The ladder's middle rung is `--permission-mode acceptEdits`: edits
+// without a blanket approval of arbitrary commands. `--yolo` is the way back to
+// the old behaviour, and it must be asked for.
+export const WRITE_PERMISSION_MODE = "acceptEdits";
+export const PERMISSION_LADDER_DEGRADED_WARNING =
+  "this grok build does not declare `--permission-mode`, so the write run fell back to `--always-approve` (which approves Bash too). Run /grok:setup to check the installed CLI.";
 const STDERR_TAIL_CHARS = 4000;
 
 export function resolveModelAlias(model) {
@@ -245,6 +253,7 @@ const OPTIONAL_FLAG_ALIASES = {
   "--verbatim": ["--verbatim"],
   "--rules": ["--rules"],
   "--always-approve": ["--always-approve"],
+  "--permission-mode": ["--permission-mode"],
   "--deny": ["--deny", "--disallowedTools", "--disallowed-tools"]
 };
 
@@ -257,6 +266,7 @@ export function buildGrokArgsDetailed({
   resumeSessionId = null,
   readOnly = false,
   alwaysApprove = false,
+  permissionMode = null,
   jsonSchema = null,
   verbatim = false,
   rules = null,
@@ -331,9 +341,35 @@ export function buildGrokArgsDetailed({
   if (rules && supports("--rules")) {
     emit("--rules", rules);
   }
-  if (alwaysApprove && !readOnly && supports("--always-approve")) {
-    emit("--always-approve");
+  // The permission ladder (SPEC G11). Every run now records which rung it used,
+  // which was previously unknowable after the fact:
+  //   read-only            deny rules, no approval flag  (unchanged)
+  //   read-only + mode     an explicitly requested mode, e.g. `plan`
+  //   write                --permission-mode acceptEdits
+  //   write + yolo         --always-approve, the pre-0.2.0 behaviour
+  let permissionSummary = readOnly ? "read-only (deny rules)" : null;
+  if (!readOnly && alwaysApprove) {
+    if (supports("--always-approve")) {
+      emit("--always-approve");
+      permissionSummary = "always-approve (approves Bash too)";
+    }
+  } else if (!readOnly) {
+    const mode = permissionMode || WRITE_PERMISSION_MODE;
+    if (supports("--permission-mode")) {
+      emit("--permission-mode", mode);
+      permissionSummary = mode;
+    } else if (supports("--always-approve")) {
+      // A write run with no approval mechanism at all would stall on the first
+      // edit, so the old behaviour is the fallback — but it is announced.
+      emit("--always-approve");
+      permissionSummary = "always-approve (approves Bash too)";
+      warnings.push(PERMISSION_LADDER_DEGRADED_WARNING);
+    }
+  } else if (permissionMode && supports("--permission-mode")) {
+    emit("--permission-mode", permissionMode);
+    permissionSummary = `read-only (${permissionMode})`;
   }
+
   if (readOnly) {
     if (supports("--deny")) {
       for (const rule of READ_ONLY_DENY_RULES) {
@@ -348,7 +384,7 @@ export function buildGrokArgsDetailed({
     }
   }
 
-  return { args, flags, omittedFlags, warnings };
+  return { args, flags, omittedFlags, warnings, permissionMode: permissionSummary };
 }
 
 export function buildGrokArgs(options) {
@@ -383,7 +419,10 @@ export function runGrok(
   { cwd, logFile = null, onSpawn = null, timeoutMs = DEFAULT_RUN_TIMEOUT_MS } = {}
 ) {
   const capabilities = options.capabilities === undefined ? getGrokCapabilities() : options.capabilities;
-  const { args, flags, omittedFlags, warnings } = buildGrokArgsDetailed({ ...options, capabilities });
+  const { args, flags, omittedFlags, warnings, permissionMode } = buildGrokArgsDetailed({
+    ...options,
+    capabilities
+  });
   const startedAt = Date.now();
   const logStream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : null;
   const deadlineMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : null;
@@ -418,7 +457,7 @@ export function runGrok(
         clearTimeout(deadline);
       }
       logStream?.end();
-      resolve({ ...outcome, timedOut, deadlineMs, flags, omittedFlags, warnings });
+      resolve({ ...outcome, timedOut, deadlineMs, flags, omittedFlags, warnings, permissionMode });
     };
 
     child.stdout.on("data", (chunk) => {

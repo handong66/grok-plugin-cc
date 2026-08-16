@@ -95,8 +95,12 @@ const SUBCOMMAND_USAGE = {
     "",
     "Options:",
     "  --json                machine-readable envelope on stdout",
-    "  --write               allow edits (adds --always-approve); default is read-only",
+    "  --write               allow edits (--permission-mode acceptEdits); default is read-only",
     "  --read-only           force the read-only default",
+    "  --yolo                with --write, approve every tool execution including Bash",
+    "                        (`--always-approve`, the pre-0.2.0 meaning of --write)",
+    "  --permission-mode <m> pass a grok permission mode through verbatim (default,",
+    "                        acceptEdits, auto, dontAsk, bypassPermissions, plan)",
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
@@ -448,6 +452,9 @@ async function executeJob({
     stderrTail: outcome.stderrTail,
     grokFlags: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
+    // Which rung of the permission ladder this run used: previously unknowable
+    // after the fact, and the most consequential thing about a write run.
+    permissionMode: outcome.permissionMode ?? null,
     timedOut: Boolean(outcome.timedOut),
     durationMs: outcome.durationMs
   };
@@ -464,6 +471,7 @@ async function executeJob({
     // declare: without them a version mismatch is invisible after the fact.
     grokFlags: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
+    permissionMode: outcome.permissionMode ?? null,
     warnings: allWarnings,
     failureCode: failure?.code ?? null,
     retryable: failure ? failure.retryable : null,
@@ -534,11 +542,21 @@ function readTaskText(flags, rest) {
 
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns", "--json-schema", "--timeout-ms"],
+    valueFlags: [
+      "--model",
+      "--effort",
+      "--prompt-file",
+      "--max-turns",
+      "--json-schema",
+      "--timeout-ms",
+      "--permission-mode"
+    ],
     booleanFlags: [
       "--json",
       "--write",
       "--read-only",
+      "--yolo",
+      "--always-approve",
       "--resume-last",
       "--wait",
       "--background",
@@ -661,7 +679,10 @@ async function commandTask(tokens) {
             .join("\n\n") || null,
       resumeSessionId,
       readOnly,
-      alwaysApprove: !readOnly
+      // SPEC G11: `--always-approve` approves Bash as well, so it is opt-in now
+      // rather than the meaning of `--write`.
+      alwaysApprove: !readOnly && (flags.has("--yolo") || flags.has("--always-approve")),
+      permissionMode: flags.get("--permission-mode") ?? getConfig(cwd).permissionMode ?? null
     }
   });
 
