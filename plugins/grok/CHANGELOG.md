@@ -4,6 +4,15 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 
 ## Unreleased → 0.2.0
 
+### Added
+- CLI capability probe: `grok --help` is parsed once per process and cached per
+  `grok --version` string in `<stateRoot>/cli-capabilities.json`. Optional flags
+  the installed CLI does not declare are omitted silently instead of failing the
+  run, and both the flag set actually sent (`grokFlags`) and anything dropped
+  (`omittedFlags`) are recorded on the job. The headless invocation itself
+  (`-p`, `--output-format`) is never dropped, and an unparsable help text
+  disables filtering entirely. (SPEC G1-B)
+
 ### Changed
 - Grok availability is now a three-state probe (`auth: yes | no | unknown`)
   instead of a boolean. Only a failed probe carrying an unambiguous credential

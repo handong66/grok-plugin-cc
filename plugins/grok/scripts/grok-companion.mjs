@@ -136,6 +136,8 @@ async function executeJob({
     exitCode: outcome.exitCode,
     spawnError: outcome.spawnError,
     stderrTail: outcome.stderrTail,
+    grokFlags: outcome.flags ?? [],
+    omittedFlags: outcome.omittedFlags ?? [],
     durationMs: outcome.durationMs
   };
 
@@ -147,6 +149,10 @@ async function executeJob({
     kind,
     status: wasCancelled ? "cancelled" : ok ? "completed" : "failed",
     grokSessionId: payload.grokSessionId,
+    // Which flags this run actually sent, and which the installed CLI does not
+    // declare: without them a version mismatch is invisible after the fact.
+    grokFlags: outcome.flags ?? [],
+    omittedFlags: outcome.omittedFlags ?? [],
     durationMs: outcome.durationMs,
     endedAt: new Date().toISOString(),
     summary: wasCancelled

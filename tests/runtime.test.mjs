@@ -179,6 +179,38 @@ test("setup reports an inconclusive probe as inconclusive, not as signed out", (
   assert.match(report.guidance, /inconclusive/i);
 });
 
+test("a flag the installed CLI does not declare is dropped and recorded on the job", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_HELP_HIDE: "--verbatim,--no-memory" } });
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["review", "--json"], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+
+  const runArgs = readRunArgs(fake);
+  assert.ok(!runArgs.includes("--verbatim"), `--verbatim should have been dropped: ${runArgs}`);
+  assert.ok(!runArgs.includes("--no-memory"));
+  assert.deepEqual(valuesAfter(runArgs, "--deny"), ["Write", "Edit", "MultiEdit"]);
+
+  const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  const [job] = JSON.parse(status.stdout).jobs;
+  assert.deepEqual([...job.omittedFlags].sort(), ["--no-memory", "--verbatim"]);
+  assert.ok(job.grokFlags.includes("--deny"), `flag set should be recorded: ${JSON.stringify(job.grokFlags)}`);
+});
+
+test("the capability probe is cached per CLI version", () => {
+  const fake = makeFakeEnv();
+  const probeLog = path.join(fake.binDir, "probe.log");
+  const env = { ...fake.env, GROK_FAKE_PROBE_LOG: probeLog };
+  const cwd = makeTempGitRepo();
+  const helpProbes = () =>
+    fs.existsSync(probeLog)
+      ? fs.readFileSync(probeLog, "utf8").split("\n").filter((line) => line === "help").length
+      : 0;
+
+  assert.equal(runCompanion(["task", "--json", "first"], { env, cwd }).status, 0);
+  assert.equal(runCompanion(["task", "--json", "second"], { env, cwd }).status, 0);
+  assert.equal(helpProbes(), 1, "`grok --help` must be parsed once per CLI version, not per run");
+});
+
 test("cancel reports when there is nothing to cancel", () => {
   const fake = makeFakeEnv();
   const result = runCompanion(["cancel"], { env: fake.env, cwd: makeTempGitRepo() });

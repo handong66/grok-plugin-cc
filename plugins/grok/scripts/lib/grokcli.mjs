@@ -9,6 +9,11 @@ export const MODEL_ALIASES = {
 };
 
 const AVAILABILITY_CACHE_FILE = "cli-availability.json";
+const CAPABILITIES_CACHE_FILE = "cli-capabilities.json";
+const HELP_TIMEOUT_MS = 5_000;
+// Below this a help text is not a flag listing, and guessing from it would drop
+// flags the CLI actually supports.
+const MIN_TRUSTED_HELP_FLAGS = 5;
 const AVAILABILITY_TTL_MS = 10 * 60 * 1000;
 const VERSION_TIMEOUT_MS = 5_000;
 // The probe no longer sits in front of every run, so it can be impatient.
@@ -131,7 +136,65 @@ export function getGrokAvailability({ refresh = false } = {}) {
   return { ...probed, cached: false };
 }
 
-export function buildGrokArgs({
+// Long and short option names declared by `grok --help`. Returns null when the
+// text does not look like a flag listing, so callers fall back to sending
+// everything rather than silently stripping supported flags.
+export function parseHelpFlags(helpText) {
+  const found = new Set();
+  for (const match of String(helpText ?? "").matchAll(/(?<![\w-])(--?[A-Za-z][\w-]*)/g)) {
+    found.add(match[1]);
+  }
+  const flags = [...found].filter((flag) => flag.startsWith("--") || flag.length === 2);
+  return flags.length >= MIN_TRUSTED_HELP_FLAGS ? flags.sort() : null;
+}
+
+let capabilitiesMemo;
+
+// Parsed once per process and cached on disk per `grok --version` string.
+export function getGrokCapabilities({ refresh = false } = {}) {
+  if (!refresh && capabilitiesMemo !== undefined) {
+    return capabilitiesMemo;
+  }
+  const version = spawnSync("grok", ["--version"], { encoding: "utf8", timeout: VERSION_TIMEOUT_MS });
+  if (version.error || version.status !== 0) {
+    capabilitiesMemo = null;
+    return capabilitiesMemo;
+  }
+  const versionString = String(version.stdout ?? "").trim();
+
+  if (!refresh) {
+    const cached = readCacheFile(CAPABILITIES_CACHE_FILE);
+    if (cached?.version === versionString && Array.isArray(cached.flags)) {
+      capabilitiesMemo = cached;
+      return capabilitiesMemo;
+    }
+  }
+
+  const help = spawnSync("grok", ["--help"], { encoding: "utf8", timeout: HELP_TIMEOUT_MS });
+  const flags = help.error || help.status !== 0 ? null : parseHelpFlags(help.stdout);
+  capabilitiesMemo = flags ? { version: versionString, flags } : null;
+  if (capabilitiesMemo) {
+    writeCacheFile(CAPABILITIES_CACHE_FILE, capabilitiesMemo);
+  }
+  return capabilitiesMemo;
+}
+
+// Every optional flag we can emit, with the alias names grok 1.0.3 accepts for
+// it. `-p` and `--output-format` are deliberately absent: dropping those would
+// start an interactive session instead of failing loudly.
+const OPTIONAL_FLAG_ALIASES = {
+  "--no-memory": ["--no-memory"],
+  "--resume": ["--resume", "-r"],
+  "-m": ["-m", "--model"],
+  "--reasoning-effort": ["--reasoning-effort", "--effort"],
+  "--json-schema": ["--json-schema"],
+  "--verbatim": ["--verbatim"],
+  "--rules": ["--rules"],
+  "--always-approve": ["--always-approve"],
+  "--deny": ["--deny", "--disallowedTools", "--disallowed-tools"]
+};
+
+export function buildGrokArgsDetailed({
   prompt,
   model = null,
   effort = null,
@@ -140,36 +203,68 @@ export function buildGrokArgs({
   alwaysApprove = false,
   jsonSchema = null,
   verbatim = false,
-  rules = null
+  rules = null,
+  capabilities = null
 }) {
-  const args = ["-p", prompt, "--output-format", "json", "--no-memory"];
-  if (resumeSessionId) {
-    args.push("--resume", resumeSessionId);
+  const declared = Array.isArray(capabilities?.flags) ? new Set(capabilities.flags) : null;
+  const omittedFlags = [];
+  const supports = (flag) => {
+    if (!declared) {
+      return true;
+    }
+    const supported = (OPTIONAL_FLAG_ALIASES[flag] ?? [flag]).some((alias) => declared.has(alias));
+    if (!supported && !omittedFlags.includes(flag)) {
+      omittedFlags.push(flag);
+    }
+    return supported;
+  };
+
+  const args = [];
+  const flags = [];
+  const emit = (flag, ...values) => {
+    args.push(flag, ...values);
+    if (!flags.includes(flag)) {
+      flags.push(flag);
+    }
+  };
+
+  emit("-p", prompt);
+  emit("--output-format", "json");
+  if (supports("--no-memory")) {
+    emit("--no-memory");
   }
-  if (model) {
-    args.push("-m", resolveModelAlias(model));
+  if (resumeSessionId && supports("--resume")) {
+    emit("--resume", resumeSessionId);
   }
-  if (effort) {
-    args.push("--reasoning-effort", effort);
+  if (model && supports("-m")) {
+    emit("-m", resolveModelAlias(model));
   }
-  if (jsonSchema) {
-    args.push("--json-schema", JSON.stringify(jsonSchema));
+  if (effort && supports("--reasoning-effort")) {
+    emit("--reasoning-effort", effort);
   }
-  if (verbatim) {
-    args.push("--verbatim");
+  if (jsonSchema && supports("--json-schema")) {
+    emit("--json-schema", JSON.stringify(jsonSchema));
   }
-  if (rules) {
-    args.push("--rules", rules);
+  if (verbatim && supports("--verbatim")) {
+    emit("--verbatim");
   }
-  if (alwaysApprove && !readOnly) {
-    args.push("--always-approve");
+  if (rules && supports("--rules")) {
+    emit("--rules", rules);
   }
-  if (readOnly) {
+  if (alwaysApprove && !readOnly && supports("--always-approve")) {
+    emit("--always-approve");
+  }
+  if (readOnly && supports("--deny")) {
     for (const rule of READ_ONLY_DENY_RULES) {
-      args.push("--deny", rule);
+      emit("--deny", rule);
     }
   }
-  return args;
+
+  return { args, flags, omittedFlags };
+}
+
+export function buildGrokArgs(options) {
+  return buildGrokArgsDetailed(options).args;
 }
 
 function parseHeadlessOutput(stdout) {
@@ -196,7 +291,8 @@ function parseHeadlessOutput(stdout) {
 // Runs one headless grok turn. The child is detached into its own process
 // group so `cancel` and session teardown can terminate the whole tree.
 export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
-  const args = buildGrokArgs(options);
+  const capabilities = options.capabilities === undefined ? getGrokCapabilities() : options.capabilities;
+  const { args, flags, omittedFlags } = buildGrokArgsDetailed({ ...options, capabilities });
   const startedAt = Date.now();
   const logStream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : null;
 
@@ -230,6 +326,8 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
         parsed: null,
         stdout: "",
         stderrTail,
+        flags,
+        omittedFlags,
         durationMs: Date.now() - startedAt
       });
     });
@@ -242,6 +340,8 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
         parsed: parseHeadlessOutput(stdout),
         stdout,
         stderrTail,
+        flags,
+        omittedFlags,
         durationMs: Date.now() - startedAt
       });
     });
