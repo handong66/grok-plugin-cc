@@ -3,7 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { makeFakeEnv, makeTempDir, makeTempGitRepo, runCompanion, sentPrompt } from "./helpers.mjs";
+import {
+  COMPANION,
+  makeFakeEnv,
+  makeTempDir,
+  makeTempGitRepo,
+  runCompanion,
+  sentPrompt
+} from "./helpers.mjs";
 
 // SPEC G7: the job store location has to be visible and overridable, and a job
 // has to be identifiable from its preview. The 2026-07-21 dead end was a caller
@@ -108,6 +115,85 @@ test("--state-dir still works among the leading options, even behind a value fla
   assert.equal(run.status, 0, run.stderr);
   assert.equal(sentPrompt(fake), "pin me");
   assert.ok(fs.existsSync(path.join(pinned, "state.json")));
+});
+
+// B3 review finding F1: the value flags added in B3 (`--threat-model` on the
+// two review commands, `--permission-mode` on task) were declared to
+// `parseFlags` but not to the set `takeStateDir` steps over, so the scan
+// advanced one token past them, took their value for the first positional and
+// stopped — a trailing `--state-dir <path>` was then dropped in silence and the
+// job went to the default store. Same class as NB1-1: the caller's own pin,
+// discarded without a word.
+test("--state-dir survives behind --threat-model on a review", () => {
+  const fake = makeFakeEnv({ mode: "review-json" });
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-pinned-after-threat-model");
+
+  const run = runCompanion(
+    ["review", "--json", "--threat-model", "local only, no network", "--state-dir", pinned],
+    { env: fake.env, cwd }
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.ok(
+    fs.existsSync(path.join(pinned, "state.json")),
+    "the pinned store must hold the review job"
+  );
+
+  // `review --json` carries no job id, so the stores answer instead: the job is
+  // in the one the caller pinned and nowhere else.
+  const unpinned = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  assert.deepEqual(JSON.parse(unpinned.stdout).jobs, [], "nothing may leak into the default store");
+  const pinnedStatus = runCompanion(["status", "--json", "--all", "--state-dir", pinned], {
+    env: fake.env,
+    cwd
+  });
+  const pinnedJobs = JSON.parse(pinnedStatus.stdout).jobs;
+  assert.equal(pinnedJobs.length, 1);
+  assert.equal(pinnedJobs[0].kind, "review");
+  // And the threat model still reached the reviewer: the flag is consumed by
+  // review, not eaten by the state-dir scan.
+  assert.match(sentPrompt(fake), /local only, no network/);
+});
+
+test("--state-dir survives behind --permission-mode on a write task", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "wrote it" } });
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-pinned-after-permission-mode");
+
+  const run = runCompanion(
+    ["task", "--json", "--write", "--permission-mode", "acceptEdits", "--state-dir", pinned, "do", "it"],
+    { env: fake.env, cwd }
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(sentPrompt(fake), "do it");
+  assert.ok(fs.existsSync(path.join(pinned, "state.json")), "the pinned store must hold the job");
+
+  const { jobId } = JSON.parse(run.stdout);
+  const unpinned = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  assert.deepEqual(JSON.parse(unpinned.stdout).jobs, [], "nothing may leak into the default store");
+  const pinnedStatus = runCompanion(["status", "--json", jobId, "--state-dir", pinned], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(JSON.parse(pinnedStatus.stdout).job.permissionMode, "acceptEdits");
+});
+
+// The two flags above went missing because the value-flag list was written
+// twice: once per subcommand for `parseFlags`, once as the union
+// `takeStateDir` walks. The union is now derived from the per-subcommand
+// lists, and this keeps it that way — an inline `valueFlags: [...]` at a call
+// site is exactly how the two drift apart again.
+test("no subcommand declares its value flags inline", () => {
+  const source = fs.readFileSync(COMPANION, "utf8");
+  const declarations = [...source.matchAll(/valueFlags:\s*(.)/g)].map((match) => match[1]);
+  assert.ok(declarations.length > 0, "the scan must actually find the parseFlags specs");
+  for (const next of declarations) {
+    assert.notEqual(
+      next,
+      "[",
+      "value flags must come from a shared *_VALUE_FLAGS constant that feeds VALUE_FLAGS_ACROSS_SUBCOMMANDS"
+    );
+  }
 });
 
 // B2 fix-round-1 regression NB1-1: restricting the flag to the leading option

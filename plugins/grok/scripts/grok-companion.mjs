@@ -156,6 +156,29 @@ const SUBCOMMAND_USAGE = {
 
 const SUBCOMMANDS = Object.keys(SUBCOMMAND_USAGE);
 
+// Every value-taking flag, grouped by the subcommand that declares it. These
+// lists are the single source of truth: each `parseFlags` spec below uses its
+// own list, and `VALUE_FLAGS_ACROSS_SUBCOMMANDS` is their union, which is what
+// `takeStateDir` steps over. Keeping them as one declaration is not tidiness —
+// when the two drifted apart (`--threat-model` and `--permission-mode` reached
+// their subcommands but not the union), `takeStateDir` advanced a single token
+// past them, took their value for the first positional and stopped, so a
+// trailing `--state-dir <path>` was dropped in silence and the job went to the
+// default store: the G7 dead end the option exists to close. A call site must
+// never spell its own array out inline. (SPEC G7, X3, G11)
+const TASK_VALUE_FLAGS = [
+  "--model",
+  "--effort",
+  "--prompt-file",
+  "--max-turns",
+  "--json-schema",
+  "--timeout-ms",
+  "--permission-mode"
+];
+const REVIEW_VALUE_FLAGS = ["--base", "--scope", "--timeout-ms", "--threat-model"];
+const STATUS_VALUE_FLAGS = ["--timeout-ms"];
+const TRANSFER_VALUE_FLAGS = ["--source"];
+
 function print(text) {
   process.stdout.write(`${text}\n`);
 }
@@ -542,15 +565,7 @@ function readTaskText(flags, rest) {
 
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: [
-      "--model",
-      "--effort",
-      "--prompt-file",
-      "--max-turns",
-      "--json-schema",
-      "--timeout-ms",
-      "--permission-mode"
-    ],
+    valueFlags: TASK_VALUE_FLAGS,
     booleanFlags: [
       "--json",
       "--write",
@@ -719,7 +734,7 @@ async function commandTask(tokens) {
 
 async function commandReview(tokens, { adversarial }) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--base", "--scope", "--timeout-ms", "--threat-model"],
+    valueFlags: REVIEW_VALUE_FLAGS,
     booleanFlags: ["--json", "--wait", "--background", "--ignore-cooldown", ...HELP_FLAGS]
   });
   if (wantsHelp(flags)) {
@@ -1190,7 +1205,7 @@ function sleep(ms) {
 
 async function commandStatus(tokens) {
   const { flags, rest } = parseFlags(tokens, {
-    valueFlags: ["--timeout-ms"],
+    valueFlags: STATUS_VALUE_FLAGS,
     booleanFlags: ["--json", "--all", "--wait", ...HELP_FLAGS]
   });
   if (wantsHelp(flags)) {
@@ -1408,7 +1423,10 @@ function readbackImportedSession(sessionId, { delays = READBACK_DELAYS_MS } = {}
 }
 
 function commandTransfer(tokens) {
-  const { flags } = parseFlags(tokens, { valueFlags: ["--source"], booleanFlags: [...HELP_FLAGS] });
+  const { flags } = parseFlags(tokens, {
+    valueFlags: TRANSFER_VALUE_FLAGS,
+    booleanFlags: [...HELP_FLAGS]
+  });
   if (wantsHelp(flags)) {
     printSubcommandHelp("transfer");
     return;
@@ -1513,20 +1531,16 @@ function commandHelp() {
   );
 }
 
-// Every `--flag <value>` pair any subcommand declares. `takeStateDir` needs it
-// to step over a flag's value while walking the leading option run; a flag that
-// is missing here only means `--state-dir` cannot be written behind it.
+// Every `--flag <value>` pair any subcommand declares, derived from the
+// per-subcommand lists so the two cannot drift. `takeStateDir` needs it to step
+// over a flag's value while walking the option run; a flag missing here makes
+// `--state-dir` written behind it disappear without a word.
 const VALUE_FLAGS_ACROSS_SUBCOMMANDS = new Set([
   "--state-dir",
-  "--model",
-  "--effort",
-  "--prompt-file",
-  "--max-turns",
-  "--json-schema",
-  "--base",
-  "--scope",
-  "--timeout-ms",
-  "--source"
+  ...TASK_VALUE_FLAGS,
+  ...REVIEW_VALUE_FLAGS,
+  ...STATUS_VALUE_FLAGS,
+  ...TRANSFER_VALUE_FLAGS
 ]);
 
 // Subcommands whose positional arguments are job ids and nothing else. None of
