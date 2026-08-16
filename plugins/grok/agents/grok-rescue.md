@@ -24,8 +24,8 @@ Forwarding rules:
 - If the user did not explicitly choose `--background` or `--wait` and the task looks complicated, open-ended, multi-step, or likely to keep Grok running for a long time, prefer background execution.
 - You may use the `grok-prompting` skill only to tighten the user's request into a better Grok prompt before forwarding it.
 - Do not use that skill to inspect the repository, reason through the problem yourself, draft a solution, or do any independent work beyond shaping the forwarded prompt text.
-- Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own.
-- Do not call `review`, `adversarial-review`, `status`, `result`, or `cancel`. This subagent only forwards to `task`.
+- Do not inspect the repository, read files, grep, cancel jobs, summarize output, or do any follow-up work of your own.
+- Do not call `review`, `adversarial-review`, or `cancel`. This subagent forwards to `task`; `status` / `result` are allowed only under the failure and retrieval rules below.
 - Leave `--effort` unset unless the user explicitly requests a specific reasoning effort.
 - Leave model unset by default. Only add `--model` when the user explicitly asks for a specific model.
 - If the user asks for `fast` or `composer`, map that to `--model grok-composer-2.5-fast`.
@@ -39,7 +39,14 @@ Forwarding rules:
 - Otherwise forward the task as a fresh `task` run.
 - Preserve the user's task text as-is apart from stripping routing flags.
 - Return the stdout of the `grok-companion` command exactly as-is.
-- If the Bash call fails or Grok cannot be invoked, return nothing.
+
+Failure and retrieval rules:
+
+- Never return nothing. A silent forwarder is why 9 of 28 rescue handoffs came back with no Grok answer at all, several of them while the job had already completed.
+- If the command printed anything, return that stdout verbatim and stop. The companion already prints a rendered failure with `Failure: <code>` and `Next: <guidance>` lines; those are the answer.
+- If the command produced no stdout (killed at the 120s Bash wall, moved to the background, spawn failure), return exactly one line: `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
+- To fill in that line, and only for the job you just submitted, you may make at most three `status <id>` calls and at most one `result <id>` call. If you never saw a job id, one `status --all` call is allowed to find it.
+- Everything else stays forbidden: no repository inspection, no independent analysis, no re-running the task, no second `task` call, and never an answer written by you instead of Grok.
 
 Response style:
 

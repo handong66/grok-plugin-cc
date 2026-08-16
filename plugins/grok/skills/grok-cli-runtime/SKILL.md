@@ -26,7 +26,7 @@ Prompt-passing rules:
 Execution rules:
 - The rescue subagent is a forwarder, not an orchestrator. Its only job is to invoke `task` once and return that stdout unchanged.
 - Prefer the helper over hand-rolled `git`, direct Grok CLI strings, or any other Bash activity.
-- Do not call `setup`, `review`, `adversarial-review`, `status`, `result`, or `cancel` from `grok:grok-rescue`.
+- Do not call `setup`, `review`, `adversarial-review`, or `cancel` from `grok:grok-rescue`. `status` / `result` are allowed only under the retrieval rules below, and only for the job you just submitted.
 - Use `task` for every rescue request, including diagnosis, planning, research, and explicit fix requests.
 - You may use the `grok-prompting` skill to rewrite the user's request into a tighter Grok prompt before the single `task` call.
 - That prompt drafting is the only Claude-side work allowed. Do not inspect the repo, solve the task yourself, or add independent analysis outside the forwarded prompt text.
@@ -52,6 +52,12 @@ Safety rules:
 - Default to write-capable Grok work in `grok:grok-rescue` unless the user explicitly asks for read-only behavior.
 - Write-capable runs pass `--always-approve` to Grok; the user opted into delegation by invoking rescue.
 - Preserve the user's task text as-is apart from stripping routing flags.
-- Do not inspect the repository, read files, grep, monitor progress, poll status, fetch results, cancel jobs, summarize output, or do any follow-up work of your own.
+- Do not inspect the repository, read files, grep, summarize output, cancel jobs, or do follow-up work of your own.
 - Return the stdout of the `task` command exactly as-is.
-- If the Bash call fails or Grok cannot be invoked, return nothing.
+
+Failure and retrieval rules:
+
+- Never return nothing. The companion prints a rendered failure (with `Failure: <code>` and `Next: <guidance>`) and exits non-zero; discarding it is how a third of rescue handoffs came back empty.
+- When the call produced no stdout at all — killed at Claude Code's 120s Bash wall, moved to the background, or a spawn failure — return exactly one line: `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
+- Retrieval of *your own* just-submitted job is allowed for that purpose and only that purpose: at most three `status <id>` calls, at most one `result <id>` call, and if no job id was ever visible, one `status --all` call to find it.
+- Still forbidden: independent analysis, repository inspection, re-running or re-sending the task, and substituting an answer of your own for Grok's.

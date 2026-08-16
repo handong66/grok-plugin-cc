@@ -41,7 +41,8 @@ Operating rules:
 - The subagent is a thin forwarder only. It should use one `Bash` call to invoke `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task ...` and return that command's stdout as-is.
 - Return the Grok companion stdout verbatim to the user.
 - Do not paraphrase, summarize, rewrite, or add commentary before or after it.
-- Do not ask the subagent to inspect files, monitor progress, poll `/grok:status`, fetch `/grok:result`, call `/grok:cancel`, summarize output, or do follow-up work of its own.
+- Do not ask the subagent to inspect files, orchestrate, call `/grok:cancel`, summarize output, or do follow-up work of its own.
+- The subagent may retrieve the job it just submitted (a few `status` calls and one `result`) when its Bash call came back with no stdout — that is retrieval, not orchestration. If it returns a `GROK_RESCUE_FAILED: … | job=<id> | …` line, show that line to the user and offer `/grok:status <id>`; do not answer the request yourself.
 - Leave `--effort` unset unless the user explicitly asks for a specific reasoning effort.
 - Leave the model unset unless the user explicitly asks for one. If they ask for `fast` or `composer`, map it to `grok-composer-2.5-fast`.
 - Leave `--resume` and `--fresh` in the forwarded request. The subagent handles that routing when it builds the `task` command.

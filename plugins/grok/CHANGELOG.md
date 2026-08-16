@@ -4,6 +4,17 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 
 ## Unreleased → 0.2.0
 
+### Changed
+- The rescue forwarder is no longer told to return nothing when the call fails.
+  That rule cost 9 of 28 rescue handoffs their answer — several while the job
+  had already completed — and subagents violated it anyway to stay useful. The
+  agent and runtime skill now split the rule along "no independent analysis"
+  (still forbidden: repo inspection, retries, self-authored answers) versus
+  "retrieval of your own job" (allowed and required): return the companion's
+  stdout verbatim, or, when there is none, one
+  `GROK_RESCUE_FAILED: <reason> | job=<id> | log=<path>` line, backed by at most
+  three `status` calls and one `result` call. (SPEC X4)
+
 ### Added
 - Review verdicts now carry evidence. `review` / `adversarial-review` report
   `resultComplete` and an `evidence` object (`turnsUsed`, `evidenceLevel`,
