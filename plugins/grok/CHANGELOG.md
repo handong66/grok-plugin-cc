@@ -435,6 +435,14 @@ Read first if you are upgrading from 0.1.1:
   `worker_error` with "check the stderr below" instead of "plugin and CLI
   versions disagree, run /grok:setup". (external review X7)
 
+- A review whose findings are *all* out of the operating model you described
+  says so on the verdict line — `Verdict: NEEDS ATTENTION (advisory: every
+  finding is out of the operating model you described)` — instead of printing a
+  bare blocking verdict and explaining four lines later that nothing in it is a
+  reason to stop. The verdict itself is untouched: the renderer reports what
+  Grok said and qualifies it, and never invents a verdict Grok did not give.
+  (external review X8)
+
 ## 0.1.1 — 2026-07-11
 
 Initial public release (the plugin has never shipped a 0.1.0; `0.1.1` is the

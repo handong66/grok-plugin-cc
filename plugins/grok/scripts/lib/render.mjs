@@ -186,9 +186,6 @@ export function renderReviewOutput(job, payload) {
 
   const lines = [];
   const verdict = review.verdict === "approve" ? "APPROVE" : "NEEDS ATTENTION";
-  lines.push(`Verdict: ${verdict}`);
-  lines.push("");
-  lines.push(String(review.summary ?? "").trim());
 
   const findings = Array.isArray(review.findings) ? [...review.findings] : [];
   findings.sort(
@@ -196,7 +193,24 @@ export function renderReviewOutput(job, payload) {
   );
 
   const outOfModel = findings.filter((finding) => finding.in_model === false);
-  if (findings.length > 0 && outOfModel.length === findings.length) {
+  const allOutOfModel = findings.length > 0 && outOfModel.length === findings.length;
+
+  // The qualification belongs on the verdict line, not four lines below it: the
+  // first line is what a reader acts on, and what a caller quotes. `verdict`
+  // itself is left exactly as Grok sent it — rewriting it here, or refusing the
+  // object, would mean presenting a verdict Grok never gave. (external review
+  // X8, narrowed from the reviewers' "downgrade it")
+  lines.push(
+    `Verdict: ${verdict}${
+      allOutOfModel && verdict !== "APPROVE"
+        ? " (advisory: every finding is out of the operating model you described)"
+        : ""
+    }`
+  );
+  lines.push("");
+  lines.push(String(review.summary ?? "").trim());
+
+  if (allOutOfModel) {
     lines.push(
       "",
       "Every finding below is out of the operating model you described: advisory only, not a reason to stop what you are doing."

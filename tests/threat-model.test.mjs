@@ -68,6 +68,55 @@ test("an out-of-model finding is rendered as advisory", () => {
   assert.match(rendered, /not a reason to stop what you are doing/);
 });
 
+// external review X8: the annotation arrived four lines below the verdict, and
+// the verdict line is the one a reader (or a skim of the first line) acts on.
+// The renderer must not rewrite `review.verdict` — inventing a verdict Grok did
+// not give is worse — so the line says both things at once.
+test("an all-advisory verdict says so on the verdict line itself", () => {
+  const rendered = renderReviewOutput(JOB, {
+    rawOutput: "",
+    structuredOutput: {
+      verdict: "needs-attention",
+      summary: "One issue.",
+      findings: [finding({ in_model: false }), finding({ in_model: false, title: "Also outside" })],
+      next_steps: [],
+      evidence_checked: ["read app.mjs:1-40"]
+    }
+  });
+  const verdictLine = rendered.split("\n")[0];
+  assert.match(verdictLine, /^Verdict: NEEDS ATTENTION/);
+  assert.match(verdictLine, /advisory/i);
+  assert.match(verdictLine, /out of the operating model|out-of-model/i);
+});
+
+test("a verdict with something in model is not annotated as advisory", () => {
+  const rendered = renderReviewOutput(JOB, {
+    rawOutput: "",
+    structuredOutput: {
+      verdict: "needs-attention",
+      summary: "One issue.",
+      findings: [finding({ in_model: true }), finding({ in_model: false })],
+      next_steps: [],
+      evidence_checked: ["read app.mjs:1-40"]
+    }
+  });
+  assert.equal(rendered.split("\n")[0], "Verdict: NEEDS ATTENTION");
+});
+
+test("an approving verdict is never annotated, whatever the findings say", () => {
+  const rendered = renderReviewOutput(JOB, {
+    rawOutput: "",
+    structuredOutput: {
+      verdict: "approve",
+      summary: "Fine.",
+      findings: [finding({ in_model: false, severity: "low" })],
+      next_steps: [],
+      evidence_checked: ["read app.mjs:1-40"]
+    }
+  });
+  assert.equal(rendered.split("\n")[0], "Verdict: APPROVE");
+});
+
 test("an in-model finding keeps its normal weight", () => {
   const rendered = renderReviewOutput(JOB, {
     rawOutput: "",
