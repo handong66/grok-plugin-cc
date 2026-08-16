@@ -55,6 +55,7 @@ import {
   resolveStateDir,
   setConfig,
   STATE_OWNER,
+  UNREADABLE_STORE_CODE,
   upsertJob,
   writeJobFile
 } from "./lib/state.mjs";
@@ -1198,12 +1199,15 @@ async function commandSetup(tokens) {
 // A bare "No job found" is what turned the 2026-07-21 incident into a dead end:
 // the job existed, but in a store the caller could not see and was never told
 // about. Always say where we looked and what is actually there.
+// Both typed store refusals — "that store is somebody else's" and "that store
+// exists but cannot be read" — are expected outcomes with a next step, so they
+// are answered rather than thrown at the top-level handler as a stack.
 function isForeignStoreError(error) {
-  return Boolean(error) && error.code === FOREIGN_STORE_CODE;
+  return Boolean(error) && (error.code === FOREIGN_STORE_CODE || error.code === UNREADABLE_STORE_CODE);
 }
 
-// One place turns the store-ownership refusal into an answer: the summary plus
-// the guidance the error built from whichever mechanism selected the store.
+// One place turns a store refusal into an answer: the summary plus the guidance
+// the error built from whichever mechanism selected the store.
 function describeForeignStore(error) {
   return [error.message, ...(error.guidance ?? [])].join("\n");
 }

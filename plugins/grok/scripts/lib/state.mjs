@@ -282,17 +282,69 @@ export class ForeignStateStoreError extends Error {
   }
 }
 
+// A store that exists but cannot be parsed is *not* an empty store. Reading one
+// as `defaultState()` is what turned a torn write into data loss: saveState then
+// believes every job the other process holds was evicted and unlinks its
+// payload, prompt and log before writing a one-job document. Background jobs,
+// `status --wait`, the Stop and SessionStart hooks and reconcileOrphanJobs all
+// write, so two processes in one store is ordinary now. (external review X4)
+export const UNREADABLE_STORE_CODE = "unreadable_state_store";
+const STATE_READ_ATTEMPTS = 4;
+const STATE_READ_RETRY_MS = 30;
+
+export class UnreadableStateStoreError extends Error {
+  constructor({ stateFile, cause = null }) {
+    super(`Could not read ${stateFile}: it exists but is not valid JSON (${cause?.message ?? "unknown reason"}).`);
+    this.name = "UnreadableStateStoreError";
+    this.code = UNREADABLE_STORE_CODE;
+    this.stateFile = stateFile;
+    this.cause = cause;
+    this.guidance = [
+      "This runtime refuses to treat an unreadable store as an empty one: doing so would delete the job files it cannot see.",
+      `Next: if another grok-companion process is writing right now, retry in a moment; otherwise move ${stateFile} aside (the job payloads in ${path.join(path.dirname(stateFile), JOBS_DIR_NAME)} are left untouched) and re-run.`
+    ];
+  }
+}
+
+// Retried rather than failed on sight: the window an unlucky reader lands in is
+// milliseconds wide, and a torn read is far more likely than a corrupt file.
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 export function loadState(cwd) {
   const stateFile = resolveStateFile(cwd);
   if (!fs.existsSync(stateFile)) {
     return defaultState();
   }
 
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-  } catch {
-    return defaultState();
+  let parsed = null;
+  let readError = null;
+  for (let attempt = 0; attempt < STATE_READ_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      sleepSync(STATE_READ_RETRY_MS);
+    }
+    let raw;
+    try {
+      raw = fs.readFileSync(stateFile, "utf8");
+    } catch (error) {
+      // Genuinely gone (the store was removed) is an empty store; anything else
+      // is a read that failed and gets another attempt.
+      if (error?.code === "ENOENT") {
+        return defaultState();
+      }
+      readError = error;
+      continue;
+    }
+    try {
+      parsed = JSON.parse(raw);
+      break;
+    } catch (error) {
+      readError = error;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new UnreadableStateStoreError({ stateFile, cause: readError });
   }
 
   // A store written by another plugin must never be read as ours, let alone
@@ -321,6 +373,25 @@ function pruneJobs(jobs) {
   return [...jobs]
     .sort((left, right) => String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")))
     .slice(0, MAX_JOBS);
+}
+
+// Every write of a document another process may be reading goes through a temp
+// file in the same directory and one rename. `fs.writeFileSync` truncates first,
+// so a reader that landed in that window saw an empty or half-written document.
+// (external review X4)
+function writeFileAtomic(filePath, contents) {
+  const tmpFile = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpFile, contents, "utf8");
+    fs.renameSync(tmpFile, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmpFile, { force: true });
+    } catch {
+      // Nothing better to do: the original file is still intact either way.
+    }
+    throw error;
+  }
 }
 
 function removeFileIfExists(filePath) {
@@ -355,14 +426,33 @@ function syncGateMarker(cwd, enabled) {
 }
 
 export function saveState(cwd, state) {
-  const previousJobs = loadState(cwd).jobs;
+  const previous = loadState(cwd);
+  const previousJobs = previous.jobs;
   ensureStateDir(cwd);
-  const nextJobs = pruneJobs(state.jobs ?? []);
+  // Merge the document on disk instead of replacing it. Every process does an
+  // unlocked load-modify-save, so what this one holds is a snapshot from before
+  // another process's write; replacing it dropped that job from the index and
+  // then deleted its payload, prompt and log as "evicted" below. Nothing in
+  // this runtime removes a job on purpose — the MAX_JOBS prune is the only
+  // removal — so an id on disk that is missing here is always somebody else's
+  // newer write. (external review X4)
+  const mergedJobs = [...(state.jobs ?? [])];
+  const known = new Set(mergedJobs.map((job) => job.id));
+  for (const job of previousJobs) {
+    if (!known.has(job.id)) {
+      mergedJobs.push(job);
+      known.add(job.id);
+    }
+  }
+  const nextJobs = pruneJobs(mergedJobs);
   const nextState = {
     version: STATE_VERSION,
     owner: STATE_OWNER,
     config: {
       ...defaultState().config,
+      // Same argument for the config: a concurrently written key (the stop
+      // gate's inconclusive streak, say) must not be undone by a stale copy.
+      ...(previous.config ?? {}),
       ...(state.config ?? {})
     },
     jobs: nextJobs
@@ -388,7 +478,7 @@ export function saveState(cwd, state) {
     );
   }
 
-  fs.writeFileSync(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`, "utf8");
+  writeFileAtomic(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`);
   syncGateMarker(cwd, Boolean(nextState.config.stopReviewGate));
   return nextState;
 }
@@ -628,7 +718,9 @@ export function getConfig(cwd) {
 export function writeJobFile(cwd, jobId, payload) {
   ensureStateDir(cwd);
   const jobFile = resolveJobFile(cwd, jobId);
-  fs.writeFileSync(jobFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  // Same reason as the store itself: `status --wait` polls this file while the
+  // worker writes it, and a truncated read there reads as "no result yet".
+  writeFileAtomic(jobFile, `${JSON.stringify(payload, null, 2)}\n`);
   return jobFile;
 }
 

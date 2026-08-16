@@ -380,6 +380,16 @@ Read first if you are upgrading from 0.1.1:
   failed the other plugin's `running` jobs as `worker_error`, and past the
   50-job cap deleted its payload, prompt and log files, all at exit 0.
   (external review X1)
+- The job store survives two companions writing it at once. `state.json` and
+  each job payload are now written to a temp file and renamed into place instead
+  of being truncated and rewritten, a `state.json` that exists but does not parse
+  is retried and then refused (`unreadable_state_store`) instead of being read as
+  an empty store, and a save merges the document on disk rather than replacing
+  it. Before this, a reader landing between another process's truncate and write
+  saw zero jobs, and the next save deleted the payload, prompt and log of every
+  job it believed had been evicted. Background jobs, `status --wait`, the Stop
+  and SessionStart hooks and orphan reconciliation all write, so more than one
+  writer per store is ordinary. (external review X4)
 
 ## 0.1.1 — 2026-07-11
 
