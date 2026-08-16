@@ -66,6 +66,29 @@ test("a CLI contract mismatch points at /grok:setup instead of a retry", () => {
   }
 });
 
+// grok's own usage errors do not all speak clap's dialect. This one arrives as
+// an error payload on a *zero* exit, which is why it fell through to
+// worker_error ("check the stderr below") instead of the one code that says
+// plugin and CLI disagree about the flag set. (external review X7)
+test("grok's own flag rejection is a CLI contract mismatch, not an unexplained failure", () => {
+  const fromPayload = classifyFailure({
+    exitCode: 0,
+    parsedError: "invalid --reasoning-effort value"
+  });
+  assert.equal(fromPayload.code, "unsupported_cli_flag");
+  assert.equal(fromPayload.retryable, false);
+  assert.match(fromPayload.guidance, /grok:setup/);
+
+  // The same wording reaches the classifier through stderr as the whole
+  // envelope grok printed, so the pattern must survive the JSON around it.
+  const fromStderr = classifyFailure({
+    exitCode: 1,
+    stderrTail: '{"type":"error","message":"invalid --reasoning-effort value"}'
+  });
+  assert.equal(fromStderr.code, "unsupported_cli_flag");
+  assert.equal(fromStderr.retryable, false);
+});
+
 test("a stop reason of max_turns is its own code", () => {
   const verdict = classifyFailure({ exitCode: 0, stopReason: "max_turns" });
   assert.equal(verdict.code, "max_turns_reached");

@@ -39,7 +39,14 @@ const PATTERNS = [
   {
     code: "unsupported_cli_flag",
     retryable: false,
-    test: /unsupported tool prefix|unexpected argument|a value is required for|unknown (?:flag|option)|invalid value for/i,
+    // Two dialects, because grok rejects arguments in two places. clap's own
+    // wording ("unexpected argument", "a value is required for") covers the
+    // parser; `invalid --<flag> value` is grok's, emitted from its own
+    // validation as an error payload on a zero exit — observed as
+    // `{"type":"error","message":"invalid --reasoning-effort value"}`, which
+    // used to fall through to worker_error and tell the caller to read a
+    // stderr block that explains nothing. (external review X7)
+    test: /unsupported tool prefix|unexpected argument|a value is required for|unknown (?:flag|option)|invalid (?:value for|--[\w-]+ value)/i,
     guidance:
       "The installed Grok CLI rejected an argument this plugin sent, so plugin and CLI versions disagree. Run /grok:setup to see the installed version; retrying the same call will fail identically."
   },

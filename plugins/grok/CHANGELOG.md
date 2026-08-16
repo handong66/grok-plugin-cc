@@ -427,6 +427,14 @@ Read first if you are upgrading from 0.1.1:
   the job as still running, in the one command whose whole purpose is waiting for
   it to end. (external review X6)
 
+- A flag grok itself rejects is classified as `unsupported_cli_flag` even when
+  grok phrases it in its own words. The classifier knew clap's wording
+  (`unexpected argument`, `a value is required for`) but not grok's own
+  validation errors, which arrive as an error payload on a zero exit —
+  `{"type":"error","message":"invalid --reasoning-effort value"}` came back as
+  `worker_error` with "check the stderr below" instead of "plugin and CLI
+  versions disagree, run /grok:setup". (external review X7)
+
 ## 0.1.1 — 2026-07-11
 
 Initial public release (the plugin has never shipped a 0.1.0; `0.1.1` is the
