@@ -1408,6 +1408,13 @@ async function commandStatus(tokens) {
       const deadline = Date.now() + timeoutMs;
       while ((job.status === "running" || job.status === "queued") && Date.now() < deadline) {
         await sleep(STATUS_WAIT_POLL_MS);
+        // Reconciled on every poll, not just once before the loop. A worker that
+        // was alive at the first check and died a second later used to leave the
+        // caller polling for the full 15-minute default and then reporting the
+        // job as still running — the "record says running for ever" class SPEC
+        // G4 exists to close, in the one command whose whole job is waiting.
+        // (external review X6)
+        reconcileOrphanJobs(cwd);
         job = findJob(cwd, jobId) ?? job;
       }
     }

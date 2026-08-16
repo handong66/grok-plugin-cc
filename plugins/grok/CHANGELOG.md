@@ -420,6 +420,12 @@ Read first if you are upgrading from 0.1.1:
   to read rather than a result to act on. The exit code and `ok` are unchanged:
   making this a typed failure is a separate contract decision. (external review
   X5)
+- `status --wait` now reaps a worker that dies during the wait. Orphan
+  reconciliation ran once, before the polling loop, and the loop only re-read the
+  same record — so a child that was alive at the first check and died a second
+  later kept the caller polling for the full 15-minute default and then reported
+  the job as still running, in the one command whose whole purpose is waiting for
+  it to end. (external review X6)
 
 ## 0.1.1 — 2026-07-11
 
