@@ -49,6 +49,7 @@ import {
   isAdoptableStore,
   isForeignJobId,
   listJobs,
+  listSkippedResumeCandidates,
   pinStateDir,
   readFailureCooldown,
   readJobFile,
@@ -733,15 +734,36 @@ async function commandTask(tokens) {
   // (SPEC G8)
   let resumeSessionId = null;
   if (flags.has("--resume-last")) {
+    // Every line about which thread was chosen goes through the announcer, so
+    // it lands on stderr under `--json` and cannot precede the envelope.
+    const say = makeAnnouncer(asJson);
     const candidate = resolveResumeCandidate(cwd, { sessionId: claudeSessionId() });
     if (candidate && !candidate.stale) {
       resumeSessionId = candidate.grokSessionId;
     } else if (candidate) {
-      print(
+      say(
         `The most recent resumable Grok thread (job ${candidate.jobId}) last ran ${fmtAge(candidate.ageMs) ?? "at an unknown time"}, past the configured resume age limit; starting a fresh run.`
       );
     } else {
-      print("No resumable Grok thread for this repository (a completed task run with a session id); starting a fresh run.");
+      say("No resumable Grok thread for this repository (a completed task run with a session id); starting a fresh run.");
+    }
+
+    // A turn-limited, empty or cancelled run keeps its Grok session id, and
+    // under 0.1.1 it was the thread this flag continued. It is skipped now, on
+    // purpose — but skipping it in silence changes which conversation the
+    // caller is in without telling them, which is how "continue where we left
+    // off" quietly became a days-old thread. (external review X9)
+    const skipped = listSkippedResumeCandidates(cwd, { beforeJobId: candidate?.jobId ?? null });
+    if (skipped.length > 0) {
+      const [newest] = skipped;
+      const others = skipped.length > 1 ? ` (and ${skipped.length - 1} more)` : "";
+      say(
+        `Skipped a newer Grok thread that did not complete: job ${newest.jobId}, ${newest.failureCode}, ${fmtAge(newest.ageMs) ?? "at an unknown time"}${others}; ${
+          resumeSessionId
+            ? `continuing job ${candidate.jobId} instead — /grok:result ${newest.jobId} shows what the skipped one produced.`
+            : `starting a fresh run — /grok:result ${newest.jobId} shows what it produced.`
+        }`
+      );
     }
   }
 

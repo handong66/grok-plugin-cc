@@ -443,6 +443,17 @@ Read first if you are upgrading from 0.1.1:
   Grok said and qualifies it, and never invents a verdict Grok did not give.
   (external review X8)
 
+- `task --resume-last` says when it skips a newer Grok thread. A run that ended
+  in `max_turns_reached`, `empty_output` or `cancelled_output` keeps its session
+  id and counted as completed in 0.1.1, so it was the thread this flag
+  continued; it is correctly skipped now, but the run then picked up an older
+  thread without a word, and "continue where we left off" silently became a
+  different conversation. The notice names the skipped job, why it was skipped,
+  how old it is, and which thread was continued instead. Which thread is
+  resumable has not changed. Under `--json` this line and the two existing
+  resume notices now go to stderr, so the envelope stays parseable.
+  (external review X9)
+
 ## 0.1.1 — 2026-07-11
 
 Initial public release (the plugin has never shipped a 0.1.0; `0.1.1` is the

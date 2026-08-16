@@ -702,6 +702,46 @@ export function resolveResumeCandidate(cwd, { sessionId = null, maxAgeMs, now = 
   };
 }
 
+// The three ways a run can end with a live Grok thread behind it and still not
+// count as completed. Under 0.1.1 all three were recorded as `completed`, so
+// they were what `--resume-last` continued; the completion rules that made them
+// failures (SPEC G6) also made `--resume-last` walk past the thread the user was
+// last working in, in silence, and pick up an older one. Keeping the status
+// filter is deliberate (SPEC G8 子项更正) — announcing the skip is not the same
+// as resuming it. (external review X9)
+const SKIPPED_RESUME_FAILURE_CODES = new Set([
+  "max_turns_reached",
+  "empty_output",
+  "cancelled_output"
+]);
+
+// Session-bearing task runs newer than `beforeJobId` (all of them when nothing
+// was chosen) that `resolveResumeCandidate` passed over for that reason.
+export function listSkippedResumeCandidates(cwd, { beforeJobId = null, now = Date.now() } = {}) {
+  const jobs = listJobs(cwd);
+  const chosenIndex = beforeJobId ? jobs.findIndex((job) => job.id === beforeJobId) : -1;
+  const newer = jobs.slice(0, chosenIndex === -1 ? jobs.length : chosenIndex);
+  return newer
+    .filter(
+      (job) =>
+        job.kind === "task" &&
+        job.grokSessionId &&
+        job.status !== "completed" &&
+        SKIPPED_RESUME_FAILURE_CODES.has(job.failureCode)
+    )
+    .map((job) => {
+      const endedAt = job.endedAt ?? job.updatedAt ?? null;
+      const endedAtMs = Date.parse(endedAt ?? "");
+      return {
+        jobId: job.id,
+        failureCode: job.failureCode,
+        grokSessionId: job.grokSessionId,
+        endedAt,
+        ageMs: Number.isFinite(endedAtMs) ? Math.max(0, now - endedAtMs) : null
+      };
+    });
+}
+
 export function setConfig(cwd, key, value) {
   return updateState(cwd, (state) => {
     state.config = {

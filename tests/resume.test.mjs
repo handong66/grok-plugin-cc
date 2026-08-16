@@ -132,6 +132,95 @@ test("resumeMaxAgeMs, when configured, keeps --resume-last from continuing a sta
   assert.equal(readRunArgs(fake).includes("--resume"), false, "a stale thread must not be resumed");
 });
 
+// external review X9: under 0.1.1 a turn-limited, empty or cancelled run counted
+// as completed and was the thread `--resume-last` continued. G6 made all three
+// failures, which is right — but the run then walked silently past the thread
+// the user had just been working in and picked up a days-old one instead, with
+// nothing in the output to say the thread had changed.
+test("skipping a newer thread that did not complete is said out loud", () => {
+  const fake = makeFakeEnv();
+  const store = writeStore([
+    job({
+      id: "grok-task-newer",
+      status: "failed",
+      failureCode: "max_turns_reached",
+      grokSessionId: "session-newer",
+      endedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    }),
+    job({ id: "grok-task-older", grokSessionId: "session-older" })
+  ]);
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: store };
+  const cwd = makeTempGitRepo();
+
+  const run = runCompanion(["task", "--resume-last", "keep going"], { env, cwd });
+  assert.equal(valueAfter(readRunArgs(fake), "--resume"), "session-older");
+  assert.match(run.stdout, /grok-task-newer/);
+  assert.match(run.stdout, /max_turns_reached/);
+  assert.match(run.stdout, /1 hour ago/);
+  assert.match(run.stdout, /grok-task-older/, "the thread actually continued must be named too");
+});
+
+test("the notice never gets in front of a --json envelope", () => {
+  const fake = makeFakeEnv();
+  const store = writeStore([
+    job({
+      id: "grok-task-newer",
+      status: "failed",
+      failureCode: "empty_output",
+      grokSessionId: "session-newer",
+      endedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString()
+    }),
+    job({ id: "grok-task-older", grokSessionId: "session-older" })
+  ]);
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: store };
+
+  const run = runCompanion(["task", "--json", "--resume-last", "keep going"], {
+    env,
+    cwd: makeTempGitRepo()
+  });
+  assert.equal(JSON.parse(run.stdout).ok, true, run.stdout);
+  assert.match(run.stderr, /Skipped a newer Grok thread/);
+});
+
+test("the notice is printed even when nothing older is resumable", () => {
+  const fake = makeFakeEnv();
+  const store = writeStore([
+    job({
+      id: "grok-task-cancelled",
+      status: "failed",
+      failureCode: "cancelled_output",
+      grokSessionId: "session-cancelled"
+    })
+  ]);
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: store };
+
+  const run = runCompanion(["task", "--resume-last", "keep going"], { env, cwd: makeTempGitRepo() });
+  assert.equal(readRunArgs(fake).includes("--resume"), false);
+  assert.match(run.stdout, /grok-task-cancelled/);
+  assert.match(run.stdout, /fresh run/);
+});
+
+test("an older failed thread is not announced as skipped", () => {
+  // Only threads *newer* than the one being continued changed the caller's
+  // answer; announcing every failed job in the store would be noise.
+  const fake = makeFakeEnv();
+  const store = writeStore([
+    job({ id: "grok-task-good", grokSessionId: "session-good" }),
+    job({
+      id: "grok-task-ancient",
+      status: "failed",
+      failureCode: "empty_output",
+      grokSessionId: "session-ancient",
+      endedAt: new Date(Date.now() - 9 * DAY_MS).toISOString()
+    })
+  ]);
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: store };
+
+  const run = runCompanion(["task", "--resume-last", "keep going"], { env, cwd: makeTempGitRepo() });
+  assert.equal(valueAfter(readRunArgs(fake), "--resume"), "session-good");
+  assert.doesNotMatch(run.stdout, /grok-task-ancient/);
+});
+
 test("with nothing resumable the run says so and starts fresh", () => {
   const fake = makeFakeEnv();
   const store = writeStore([job({ id: "grok-task-nosession", grokSessionId: null })]);
