@@ -448,3 +448,94 @@ test("when the id is in no store the scan says so instead of staying silent", ()
   assert.match(run.stdout, /Also scanned 1 other job store/);
   assert.doesNotMatch(run.stdout, /Found it in another store/);
 });
+
+// --- X1: an ownerless store belongs to nobody until we can prove otherwise ---
+// The owner field arrived in 0.2.0, so most stores on a machine that has run
+// this family of companions carry none (40 of 51 here). Adopting one because it
+// happens to be silent is how another plugin's store gets rebranded, its running
+// jobs failed and — past the 50-job cap — its payload/prompt/log files deleted,
+// all at exit 0.
+test("an ownerless store outside our roots is refused, and never offered as a pin", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const jobId = "task-mrun64f7-8a4csf";
+  // A store shaped exactly like a 0.1-era sibling: no owner, a top-level key
+  // this runtime knows nothing about, and a running job whose worker is gone.
+  const store = seedSiblingStore(fake.homeDir, "opencode-inline", "director-intent-68138aa3", {
+    version: 1,
+    config: { stopReviewGate: false },
+    cursor: { lastSession: "keep-me" },
+    jobs: [
+      { id: jobId, status: "completed", endedAt: "2026-07-21T12:43:07.000Z" },
+      {
+        id: "task-mrun64f7-running",
+        status: "running",
+        childPid: 999_999,
+        updatedAt: "2026-07-21T12:00:00.000Z"
+      }
+    ]
+  });
+  const stateFile = path.join(store, "state.json");
+  const before = fs.readFileSync(stateFile);
+
+  const miss = runCompanion(["result", jobId], { env: fake.env, cwd });
+  assert.equal(miss.status, 1);
+  assert.match(miss.stdout, new RegExp(`Found it in another store: ${store}`));
+  assert.match(miss.stdout, /owner unknown/);
+  assert.match(miss.stdout, /unclaimed/);
+  assert.match(miss.stdout, /opencode-inline/);
+  assert.doesNotMatch(
+    miss.stdout,
+    new RegExp(`Re-run with --state-dir ${store}`),
+    "an unclaimed store must never be advertised as a pin target"
+  );
+
+  // And if a caller points at it anyway, the store is read-only to us.
+  for (const args of [
+    ["status", "--all", "--state-dir", store],
+    ["result", jobId, "--state-dir", store],
+    ["cancel", "task-mrun64f7-running", "--state-dir", store],
+    ["task", "--state-dir", store, "hello"]
+  ]) {
+    const run = runCompanion(args, { env: fake.env, cwd });
+    const output = `${run.stdout}\n${run.stderr}`;
+    assert.equal(run.status, 1, `${args.join(" ")}: ${output}`);
+    assert.doesNotMatch(output, STACK_LINE, `${args.join(" ")} printed a stack trace`);
+    assert.match(run.stdout, /carries no owner field/, args.join(" "));
+    assert.match(run.stdout, /selected by --state-dir/, args.join(" "));
+  }
+
+  assert.deepEqual(
+    fs.readFileSync(stateFile),
+    before,
+    "a store we do not own must be byte-identical after we touch it"
+  );
+  assert.deepEqual(fs.readdirSync(path.join(store, "jobs")), []);
+  assert.ok(!fs.existsSync(path.join(store, "gate-enabled")), "no marker may appear in a foreign store");
+});
+
+// The mirror case: our own pre-0.2.0 stores have no owner field either, and they
+// do sit under a root this plugin writes to. Those stay readable — otherwise the
+// fix above would strand every job recorded before this release.
+test("an ownerless store under our own root is still ours", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const jobId = "grok-task-legacy-1";
+  const store = path.join(fake.stateDir, "state", "legacy-repo-deadbeef");
+  fs.mkdirSync(path.join(store, "jobs"), { recursive: true });
+  fs.writeFileSync(
+    path.join(store, "state.json"),
+    `${JSON.stringify({ version: 1, config: {}, jobs: [{ id: jobId, status: "completed" }] }, null, 2)}\n`,
+    "utf8"
+  );
+
+  const miss = runCompanion(["status", jobId], { env: fake.env, cwd });
+  assert.match(miss.stdout, new RegExp(`Re-run with --state-dir ${store}`));
+
+  const pinned = runCompanion(["status", "--json", jobId, "--state-dir", store], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
+  assert.equal(JSON.parse(pinned.stdout).job.id, jobId);
+});

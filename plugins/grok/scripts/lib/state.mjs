@@ -195,6 +195,49 @@ export function ensureStateDir(cwd) {
   fs.mkdirSync(resolveJobsDir(cwd), { recursive: true });
 }
 
+// --- Which stores are ours ---------------------------------------------------
+// The owner field only arrived in 0.2.0, so most stores on a machine that has
+// been running this family of companions do not carry one: 40 of 51 real stores
+// here, including every workspace store under codex-inline and opencode-inline.
+// "No owner" therefore cannot mean "ours" — adopting one rebrands it, drops the
+// top-level keys we do not know, fails its running jobs and, past MAX_JOBS,
+// deletes another plugin's payload/prompt/log files. Location is the only
+// evidence left: an ownerless store is ours when it sits under a root this
+// plugin writes to.
+function isPathUnder(child, parent) {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+export function ownedStateRoots() {
+  return [...new Set([resolveStateRoot(), fallbackStateRoot()].map((root) => path.resolve(root)))];
+}
+
+export function isOwnedStorePath(storeDir) {
+  return ownedStateRoots().some((root) => isPathUnder(storeDir, root));
+}
+
+// The single definition of "this runtime may read and write that store". Used
+// both by loadState and by the not-found hint, so the hint can never send a
+// caller at a store the next command would refuse.
+export function isAdoptableStore(storeDir, owner) {
+  const declared = typeof owner === "string" && owner.trim() ? owner.trim() : null;
+  if (declared) {
+    return declared === STATE_OWNER;
+  }
+  return isOwnedStorePath(storeDir);
+}
+
+// `<...>/.claude/plugins/data/<plugin>/state/<store>` and
+// `<...>/.local/state/<plugin>/state/<store>` both name the plugin one level
+// above the `state` directory. Naming it turns "unclaimed store" into "ask the
+// opencode companion".
+export function describeStorePlugin(storeDir) {
+  const parts = path.resolve(storeDir).split(path.sep).filter(Boolean);
+  const stateIndex = parts.lastIndexOf("state");
+  return stateIndex > 0 ? parts[stateIndex - 1] : null;
+}
+
 // Typed so every user-facing command can turn it into a diagnostic instead of
 // letting it reach the top-level handler as a Node stack trace: pointing
 // `--state-dir` at a sibling plugin's store is the *expected* next move after
@@ -203,11 +246,17 @@ export const FOREIGN_STORE_CODE = "foreign_state_store";
 
 export class ForeignStateStoreError extends Error {
   constructor({ stateFile, owner, cwd }) {
-    super(`Refusing to use ${stateFile}: it belongs to ${owner}, not ${STATE_OWNER}.`);
+    const plugin = describeStorePlugin(path.dirname(stateFile));
+    super(
+      owner
+        ? `Refusing to use ${stateFile}: it belongs to ${owner}, not ${STATE_OWNER}.`
+        : `Refusing to use ${stateFile}: it carries no owner field and does not sit under a ${STATE_OWNER} store root, so it is unclaimed${plugin ? ` (it sits under ${plugin})` : ""}.`
+    );
     this.name = "ForeignStateStoreError";
     this.code = FOREIGN_STORE_CODE;
     this.stateFile = stateFile;
-    this.foreignOwner = owner;
+    this.foreignOwner = owner ?? null;
+    this.storePlugin = plugin;
     const selection = describeStateSelection();
     this.selection = selection;
     // Name the mechanism that actually chose this store, and say what the
@@ -223,7 +272,13 @@ export class ForeignStateStoreError extends Error {
     const next = selection.undo
       ? `Next: ${selection.undo} to use ${withoutIt} again, or point it at a ${STATE_OWNER} store.`
       : `Next: move ${path.dirname(stateFile)} aside, or pass --state-dir <path> to name a ${STATE_OWNER} store.`;
-    this.guidance = [chose, next, `Jobs owned by ${owner} are that plugin's companion to answer.`];
+    this.guidance = [
+      chose,
+      next,
+      owner
+        ? `Jobs owned by ${owner} are that plugin's companion to answer.`
+        : `An unclaimed store predates the owner field, so it may be any companion's${plugin ? ` — ${plugin} wrote the directory it sits in` : ""}. Writing to it would stamp it as ${STATE_OWNER}, drop the top-level keys this runtime does not know, close out its running jobs and delete job files past the ${MAX_JOBS}-job cap.`
+    ];
   }
 }
 
@@ -241,9 +296,13 @@ export function loadState(cwd) {
   }
 
   // A store written by another plugin must never be read as ours, let alone
-  // pruned by our MAX_JOBS rule. Stores predating the owner field are adopted.
-  if (parsed.owner && parsed.owner !== STATE_OWNER) {
-    throw new ForeignStateStoreError({ stateFile, owner: parsed.owner, cwd });
+  // pruned by our MAX_JOBS rule. A store predating the owner field is only ours
+  // when it sits under a root this plugin writes to; anywhere else "no owner"
+  // means "owner unknown", and adopting it is what rebrands and prunes a sibling
+  // companion's store in silence.
+  const declaredOwner = typeof parsed.owner === "string" && parsed.owner.trim() ? parsed.owner.trim() : null;
+  if (!isAdoptableStore(path.dirname(stateFile), declaredOwner)) {
+    throw new ForeignStateStoreError({ stateFile, owner: declaredOwner, cwd });
   }
 
   return {

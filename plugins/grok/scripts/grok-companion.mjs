@@ -34,11 +34,13 @@ import {
 import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
   clearFailureCooldown,
+  describeStorePlugin,
   findJob,
   findJobInOtherStores,
   FOREIGN_STORE_CODE,
   generateJobId,
   getConfig,
+  isAdoptableStore,
   isForeignJobId,
   listJobs,
   pinStateDir,
@@ -52,6 +54,7 @@ import {
   resolveJobPromptFile,
   resolveStateDir,
   setConfig,
+  STATE_OWNER,
   upsertJob,
   writeJobFile
 } from "./lib/state.mjs";
@@ -1213,7 +1216,7 @@ function describeSiblingStores(searchedStore, jobId) {
   const scan = findJobInOtherStores(jobId, { exclude: [searchedStore] });
   for (const hit of scan.found.slice(0, 3)) {
     const facts = [
-      hit.owner && hit.owner !== "grok-plugin-cc" ? `owner ${hit.owner}` : null,
+      hit.owner ? (hit.owner === STATE_OWNER ? null : `owner ${hit.owner}`) : "owner unknown",
       hit.status ? `status ${hit.status}` : null,
       hit.updatedAt ? `last touched ${hit.updatedAt}` : null,
       hit.payloadOnly ? "stored output only, no record in state.json" : null
@@ -1222,11 +1225,22 @@ function describeSiblingStores(searchedStore, jobId) {
   }
   if (scan.found.length > 0) {
     const first = scan.found[0];
-    lines.push(
-      first.owner && first.owner !== "grok-plugin-cc"
-        ? `That store belongs to ${first.owner}; ask that plugin's companion for it.`
-        : `Re-run with --state-dir ${first.store}.`
-    );
+    if (isAdoptableStore(first.store, first.owner)) {
+      // Only ever suggested for a store this runtime would actually accept, so
+      // following the hint can never be the thing that rebrands somebody else's.
+      lines.push(`Re-run with --state-dir ${first.store}.`);
+    } else if (first.owner) {
+      lines.push(`That store belongs to ${first.owner}; ask that plugin's companion for it.`);
+    } else {
+      // An ownerless store outside our roots is unclaimed, not ours: 40 of 51
+      // real stores on the machine that produced this diagnostic had no owner
+      // field, so this is the common case, not the exotic one.
+      const plugin = describeStorePlugin(first.store);
+      lines.push(
+        `That store carries no owner field, so it is unclaimed${plugin ? ` and sits under ${plugin}` : ""}; ask that plugin's companion for the job.`,
+        `Pointing --state-dir at it is refused: this runtime would otherwise stamp it as ${STATE_OWNER} and prune its job files.`
+      );
+    }
   } else if (scan.scanned > 0) {
     lines.push(
       `Also scanned ${scan.scanned} other job store${scan.scanned === 1 ? "" : "s"} under ~/.claude/plugins/data and ~/.local/state${scan.truncated ? " (stopped early)" : ""}: the id is in none of them.`

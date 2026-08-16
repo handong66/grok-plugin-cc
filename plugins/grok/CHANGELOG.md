@@ -367,6 +367,19 @@ Read first if you are upgrading from 0.1.1:
   rule with `unsupported tool prefix`, so the `task` default, `/grok:review`,
   `/grok:adversarial-review` and the stop-time review gate failed instantly on
   every invocation. (SPEC G1-A)
+- A job store with **no** `owner` field is no longer adopted just because it is
+  silent. The field only arrived in this release, so most stores on a machine
+  that has been running this family of companions carry none (40 of 51 on the
+  machine this was found on, including every store under `codex-inline` and
+  `opencode-inline`). An ownerless store is treated as ours only when it sits
+  under a root this plugin writes to; anywhere else it is refused with the same
+  diagnostic a foreign store gets, and `No job found` no longer prints
+  `Re-run with --state-dir <store>` for it — it says the store is unclaimed and
+  names the plugin directory it sits under. Following the old hint restamped the
+  store as `grok-plugin-cc`, dropped top-level keys this runtime does not know,
+  failed the other plugin's `running` jobs as `worker_error`, and past the
+  50-job cap deleted its payload, prompt and log files, all at exit 0.
+  (external review X1)
 
 ## 0.1.1 — 2026-07-11
 
