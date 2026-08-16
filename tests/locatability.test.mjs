@@ -102,7 +102,7 @@ test("--state-dir still works among the leading options, even behind a value fla
   const pinned = makeTempDir("grok-pinned-after-value-flag");
 
   const run = runCompanion(
-    ["task", "--json", "--model", "grok-4.6", "--state-dir", pinned, "pin", "me"],
+    ["task", "--json", "--model", "fake-model-1", "--state-dir", pinned, "pin", "me"],
     { env: fake.env, cwd }
   );
   assert.equal(run.status, 0, run.stderr);

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { tokenize, parseFlags } from "./lib/args.mjs";
 import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
-import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
+import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok, validateModel } from "./lib/grokcli.mjs";
 import { findNewerInstalledVersion, readPluginVersion } from "./lib/plugin-meta.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
@@ -596,6 +596,22 @@ async function commandTask(tokens) {
     return;
   }
   const warnings = availabilityWarnings(availability);
+
+  // The model list is already cached by the availability probe, so a typo can
+  // be caught here instead of after a round trip. Never blocks on a missing
+  // cache: an empty list passes everything through. (SPEC G10)
+  const modelCheck = validateModel(flags.get("--model"), availability.models);
+  if (!modelCheck.ok) {
+    const suggestion = modelCheck.suggestion ? ` Did you mean "${modelCheck.suggestion}"?` : "";
+    const message = `Unknown model "${modelCheck.requested}". Available: ${modelCheck.available.join(", ")}.${suggestion}`;
+    if (asJson) {
+      printJson({ ok: false, jobId: null, failure: { code: "unknown_model", retryable: false, guidance: message } });
+    } else {
+      print(message);
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   const cwd = process.cwd();
   // Read-only unless the caller explicitly requested a write-capable run.

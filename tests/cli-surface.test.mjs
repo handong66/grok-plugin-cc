@@ -70,3 +70,33 @@ test("--help on a subcommand contacts nothing and records nothing", () => {
   assert.equal(ranGrok(fake), false);
   assert.deepEqual(jobsIn(fake, cwd), []);
 });
+
+// SPEC G10: the model list is already cached by the availability probe, so a
+// typo can fail in milliseconds. It must never block on a missing cache.
+test("an unknown model fails before the run, with the real list and a suggestion", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["task", "--model", "fake-model-7", "go"], { env: fake.env, cwd });
+
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Unknown model "fake-model-7"/);
+  assert.match(result.stdout, /Available: fake-model-1, fake-model-2/);
+  assert.match(result.stdout, /Did you mean "fake-model-1"\?/);
+  assert.equal(ranGrok(fake), false, "a typo must not cost a round trip");
+  assert.deepEqual(jobsIn(fake, cwd), [], "and must not burn a job slot");
+});
+
+test("a known model, and this plugin's own aliases, still run", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  assert.equal(
+    JSON.parse(runCompanion(["task", "--json", "--model", "fake-model-2", "go"], { env: fake.env, cwd }).stdout).ok,
+    true
+  );
+  // `fast` maps to grok-composer-2.5-fast, which the real `grok models` does
+  // not list; the plugin's own alias targets are never refused.
+  assert.equal(
+    JSON.parse(runCompanion(["task", "--json", "--model", "fast", "go"], { env: fake.env, cwd }).stdout).ok,
+    true
+  );
+});

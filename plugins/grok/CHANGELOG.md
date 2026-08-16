@@ -20,6 +20,16 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- `task --model` is validated against the model list the availability probe
+  already cached: an unknown name fails in milliseconds with
+  `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or
+  round trip. It never blocks on a missing cache — an empty list passes
+  everything through — and never refuses this plugin's own alias targets or a
+  name that prefixes a listed model (`grok-4.6` bills as `grok-4.6-build`). The
+  README no longer hard-codes a default model (it said `grok-4.5`; the CLI
+  reports `grok-4.6`) and points at `/grok:setup` for the live list, and it now
+  states in one line that `--wait`/`--background` are Claude Code side
+  execution controls. (SPEC G10)
 - `setup` reports leftover 0.1-era job directories in the repository
   (`.grok-plugin-cc`, `.grok-plugin-codex`, `.opencode-plugin-cc`,
   `.opencode-plugin-codex`) as `legacyJobDirs`, says where job state actually

@@ -100,6 +100,11 @@ The review runs Grok read-only (`--deny` rules on all edit tools). It supports `
 `--background`. It is not steerable; use `/grok:adversarial-review` for focus text.
 
 > [!NOTE]
+> `--wait` and `--background` are execution controls for Claude Code, not features of the helper
+> runtime: what actually detaches a run is Claude Code's `Bash(..., run_in_background: true)`. The
+> companion accepts and ignores both flags so they never end up inside a prompt.
+
+> [!NOTE]
 > Reviews of multi-file changes can take a while. Running in the background is generally
 > recommended; check progress with `/grok:status`.
 
@@ -130,7 +135,10 @@ continue a previous Grok thread, or take a faster pass with a smaller model.
 
 Notes:
 
-- if you do not pass `--model` or `--effort`, Grok uses its own defaults (currently `grok-4.5`)
+- if you do not pass `--model` or `--effort`, Grok uses its own defaults; run `/grok:setup` to see
+  the default model and the full list your account can use, as the CLI reports them
+- `--model` is checked against that list before a run starts, so a typo fails immediately with the
+  available names instead of after a round trip
 - `fast` and `composer` map to `grok-composer-2.5-fast`
 - `--effort` passes through to `grok --reasoning-effort`
 - rescue runs are write-capable by default (`--always-approve`); say "read-only" if you only want

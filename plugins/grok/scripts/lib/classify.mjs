@@ -183,6 +183,8 @@ export function isBadStopReason(stopReason) {
 
 // Known failure codes, for callers that want to branch on them.
 export const FAILURE_CODES = [
+  // Raised before any run: `--model` did not match the cached model list.
+  "unknown_model",
   "quota_exhausted",
   "auth_required",
   "rate_limited",

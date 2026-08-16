@@ -72,6 +72,48 @@ export function classifyAuthProbe({ status = null, error = null, stdout = "", st
   };
 }
 
+function commonPrefixLength(left, right) {
+  let index = 0;
+  while (index < left.length && index < right.length && left[index] === right[index]) {
+    index += 1;
+  }
+  return index;
+}
+
+// Checks `--model` against the model list the availability probe already
+// cached, so a typo fails in milliseconds instead of after a round trip. It
+// refuses only what it is sure about: an empty list (no cache, or a CLI that
+// reports none) passes everything through, this plugin's own alias targets are
+// always allowed, and a name that prefixes — or is prefixed by — a listed model
+// is accepted, since `grok-4.6` bills as `grok-4.6-build`. (SPEC G10)
+export function validateModel(model, models = []) {
+  const requested = String(model ?? "").trim();
+  if (!requested) {
+    return { ok: true };
+  }
+  const resolved = resolveModelAlias(requested);
+  const known = (models ?? []).filter((entry) => typeof entry === "string" && entry.trim());
+  if (known.length === 0 || Object.values(MODEL_ALIASES).includes(resolved)) {
+    return { ok: true };
+  }
+  const lower = resolved.toLowerCase();
+  const matched = known.some((entry) => {
+    const candidate = entry.toLowerCase();
+    return candidate === lower || candidate.startsWith(lower) || lower.startsWith(candidate);
+  });
+  if (matched) {
+    return { ok: true };
+  }
+  const suggestion = [...known]
+    .sort(
+      (left, right) =>
+        commonPrefixLength(right.toLowerCase(), lower) - commonPrefixLength(left.toLowerCase(), lower) ||
+        left.length - right.length
+    )
+    .find((entry) => commonPrefixLength(entry.toLowerCase(), lower) >= 2);
+  return { ok: false, requested, resolved, available: known, suggestion: suggestion ?? null };
+}
+
 export function parseModelsOutput(text) {
   const output = String(text ?? "");
   const defaultModel = output.match(/Default model:\s*(\S+)/)?.[1] ?? null;
