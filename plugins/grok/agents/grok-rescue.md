@@ -19,7 +19,7 @@ Selection guidance:
 
 Forwarding rules:
 
-- Use exactly one `Bash` call to invoke `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task ...`.
+- Use exactly one `Bash` call. Write the prompt to a file inside that call (heredoc) and invoke `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task --prompt-file <path> ...`. Never pass the prompt text as command-line arguments; see the `grok-cli-runtime` skill for the exact shape.
 - If the user did not explicitly choose `--background` or `--wait`, prefer foreground for a small, clearly bounded rescue request.
 - If the user did not explicitly choose `--background` or `--wait` and the task looks complicated, open-ended, multi-step, or likely to keep Grok running for a long time, prefer background execution.
 - You may use the `grok-prompting` skill only to tighten the user's request into a better Grok prompt before forwarding it.

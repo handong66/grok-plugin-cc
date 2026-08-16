@@ -5,6 +5,26 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- `task` accepts two verbatim prompt input modes, `--prompt-file <path>` and
+  `--prompt-stdin`, neither of which passes through the argument tokenizer. The
+  `grok-cli-runtime` skill and the rescue subagent now document the
+  `--prompt-file` form as the only supported call shape. (SPEC G2 / M4)
+- Every subcommand handles `--help` itself: it prints that subcommand's usage,
+  exits 0, and neither creates a job record nor contacts Grok. Previously
+  `--help` was undeclared, so `task --help` became the prompt text and grok
+  answered `a value is required for '--single <PROMPT>'` after burning a job
+  slot. (SPEC G2)
+
+### Changed
+- The prompt now reaches grok as `--prompt-file <jobsDir>/<jobId>.prompt.md`
+  instead of as an argv element, so multi-line, quoted and XML-tagged prompts
+  arrive byte for byte. On a CLI that does not declare `--prompt-file` the
+  inline form is still used (and the omission is recorded on the job); in that
+  fallback a prompt starting with `-` is passed as `--single=<prompt>` so clap
+  cannot mistake it for a flag. Prompt files are pruned with their job. (SPEC
+  G2 / M4)
+
+### Added
 - CLI capability probe: `grok --help` is parsed once per process and cached per
   `grok --version` string in `<stateRoot>/cli-capabilities.json`. Optional flags
   the installed CLI does not declare are omitted silently instead of failing the

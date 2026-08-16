@@ -157,6 +157,7 @@ export function saveState(cwd, state) {
       continue;
     }
     removeFileIfExists(resolveJobFile(cwd, job.id));
+    removeFileIfExists(resolveJobPromptFile(cwd, job.id));
     removeFileIfExists(job.logFile);
   }
 
@@ -249,4 +250,11 @@ export function resolveJobLogFile(cwd, jobId) {
 export function resolveJobFile(cwd, jobId) {
   ensureStateDir(cwd);
   return path.join(resolveJobsDir(cwd), `${jobId}.json`);
+}
+
+// The prompt is handed to grok as a file (SPEC G2) rather than as an argv
+// element, so it lives next to the payload and is pruned with it.
+export function resolveJobPromptFile(cwd, jobId) {
+  ensureStateDir(cwd);
+  return path.join(resolveJobsDir(cwd), `${jobId}.prompt.md`);
 }

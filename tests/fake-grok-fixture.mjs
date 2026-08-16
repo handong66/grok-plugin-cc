@@ -141,7 +141,14 @@ if (args[0] === "models") {
     );
     process.exit(0);
   }
-} else if (args.includes("-p") || args.includes("--single") || args.includes("--prompt-file")) {
+} else if (
+  args.includes("-p") ||
+  args.includes("--single") ||
+  args.includes("--prompt-file") ||
+  // clap accepts `--long=value` for any option, which is how a prompt starting
+  // with `-` is passed without being mistaken for a flag.
+  args.some((arg) => arg.startsWith("--single="))
+) {
   if (process.env.GROK_FAKE_ARGS_FILE) {
     fs.writeFileSync(process.env.GROK_FAKE_ARGS_FILE, JSON.stringify(args, null, 2));
   }

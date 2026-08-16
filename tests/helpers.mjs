@@ -53,10 +53,11 @@ export function makeFakeEnv({ mode = "success", auth = "yes", extra = {} } = {})
   };
 }
 
-export function runCompanion(args, { env, cwd }) {
+export function runCompanion(args, { env, cwd, input }) {
   return spawnSync(process.execPath, [COMPANION, ...args], {
     cwd,
     env,
+    input,
     encoding: "utf8",
     timeout: 60_000
   });
@@ -76,6 +77,27 @@ export function runStopGateHook(input, { env, cwd }) {
 
 export function readRunArgs(fake) {
   return JSON.parse(fs.readFileSync(fake.argsFile, "utf8"));
+}
+
+export function ranGrok(fake) {
+  return fs.existsSync(fake.argsFile);
+}
+
+// The prompt reaches grok either as `--prompt-file <path>` (preferred) or, on a
+// CLI that does not declare it, inline. Tests care about the text, not the
+// transport.
+export function sentPrompt(fake) {
+  const args = readRunArgs(fake);
+  const file = valueAfter(args, "--prompt-file");
+  if (file) {
+    return fs.readFileSync(file, "utf8");
+  }
+  const inline = valueAfter(args, "-p");
+  if (inline != null) {
+    return inline;
+  }
+  const equalsForm = args.find((arg) => arg.startsWith("--single="));
+  return equalsForm ? equalsForm.slice("--single=".length) : null;
 }
 
 export function valueAfter(args, flag) {

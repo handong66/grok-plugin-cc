@@ -8,8 +8,20 @@ user-invocable: false
 
 Use this skill only inside the `grok:grok-rescue` subagent.
 
-Primary helper:
-- `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task "<raw arguments>"`
+Primary helper (write the prompt to a file first, then pass the path — this is the only supported form):
+
+```bash
+cat > /tmp/grok-rescue-prompt.md <<'GROK_PROMPT_EOF'
+<the full prompt, verbatim, newlines and quotes intact>
+GROK_PROMPT_EOF
+node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task --prompt-file /tmp/grok-rescue-prompt.md [routing flags]
+```
+
+Prompt-passing rules:
+- Never put the prompt text itself on the command line. Angle brackets, quotes, brackets, pipes, backticks and newlines are rewritten by the shell and by the runtime's tokenizer, which has silently flattened multi-line prompts and once caused a prompt fragment to be executed as a shell command.
+- `--prompt-stdin` is the alternative when a heredoc is impractical: pipe the prompt in and pass no task text.
+- Routing flags (`--write`, `--model`, `--effort`, `--resume-last`, `--json`) still go on the command line, after `--prompt-file <path>`.
+- Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task --help` if you need the current option list. `--help` prints usage and exits without creating a job or contacting Grok.
 
 Execution rules:
 - The rescue subagent is a forwarder, not an orchestrator. Its only job is to invoke `task` once and return that stdout unchanged.

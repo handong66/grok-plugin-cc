@@ -8,6 +8,7 @@ import {
   makeTempGitRepo,
   readRunArgs,
   runCompanion,
+  sentPrompt,
   valueAfter,
   valuesAfter
 } from "./helpers.mjs";
@@ -38,7 +39,7 @@ test("task --write auto-approves and stores a resumable job", () => {
 
   const runArgs = readRunArgs(fake);
   assert.ok(runArgs.includes("--always-approve"), `expected --always-approve in ${runArgs}`);
-  assert.equal(valueAfter(runArgs, "-p"), "do the thing");
+  assert.equal(sentPrompt(fake), "do the thing");
 
   // status/result read the stored job back
   const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
@@ -85,7 +86,7 @@ test("review runs read-only and parses structured findings", () => {
   const runArgs = readRunArgs(fake);
   assert.deepEqual(valuesAfter(runArgs, "--deny"), ["Write", "Edit", "MultiEdit"]);
   assert.ok(runArgs.includes("--verbatim"));
-  assert.match(valueAfter(runArgs, "-p"), /app\.mjs/, "review prompt should inline the untracked file");
+  assert.match(sentPrompt(fake), /app\.mjs/, "review prompt should inline the untracked file");
 });
 
 test("failed runs surface stderr and a non-zero exit", () => {

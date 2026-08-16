@@ -30,6 +30,7 @@ import {
   listJobs,
   readJobFile,
   resolveJobLogFile,
+  resolveJobPromptFile,
   resolveStateDir,
   setConfig,
   upsertJob,
@@ -46,8 +47,80 @@ const SETUP_GUIDANCE =
 const STATUS_WAIT_POLL_MS = 2000;
 const STATUS_WAIT_DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
+// Every subcommand answers `--help` itself. Before this, `--help` was not a
+// declared flag, so it fell into the free text: `task --help` became the prompt
+// and grok died with `a value is required for '--single <PROMPT>'` after
+// burning a job record (task-mrqlhmax-dj8vpo). Help never creates a job and
+// never contacts Grok. (SPEC G2)
+const HELP_FLAGS = ["--help", "-h"];
+const SUBCOMMAND_USAGE = {
+  setup: [
+    "Usage: grok-companion setup [--json] [--enable-review-gate|--disable-review-gate]",
+    "",
+    "Reports whether the Grok CLI is installed, signed in, and which model it defaults to.",
+    "Always re-probes; never reads the cached availability result."
+  ],
+  task: [
+    "Usage: grok-companion task [options] <task text>",
+    "",
+    "Delegates one headless Grok turn. Read-only unless --write is given.",
+    "",
+    "Prompt input (pick one; --prompt-file is the supported form for subagents):",
+    "  --prompt-file <path>  read the prompt from a file, byte for byte",
+    "  --prompt-stdin        read the prompt from stdin, byte for byte",
+    "  <task text>           remaining arguments, joined with single spaces",
+    "",
+    "Options:",
+    "  --json                machine-readable envelope on stdout",
+    "  --write               allow edits (adds --always-approve); default is read-only",
+    "  --read-only           force the read-only default",
+    "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
+    "  --effort <e>          passed through as `grok --reasoning-effort`",
+    "  --resume-last         continue the most recent resumable Grok thread for this repository"
+  ],
+  review: [
+    "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--json]",
+    "",
+    "Runs a read-only Grok review of local git changes and renders the structured verdict."
+  ],
+  "adversarial-review": [
+    "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch] [--json] [focus text]",
+    "",
+    "Runs a read-only adversarial Grok review of local git changes."
+  ],
+  status: [
+    "Usage: grok-companion status [job-id] [--all] [--wait] [--timeout-ms <ms>] [--json]",
+    "",
+    "Without a job id, lists this session's jobs (--all for every job in this repository)."
+  ],
+  result: [
+    "Usage: grok-companion result [job-id] [--json]",
+    "",
+    "Prints the stored output of a finished job; defaults to the most recent finished job."
+  ],
+  cancel: ["Usage: grok-companion cancel [job-id]", "", "Terminates a running Grok job and its process tree."],
+  "task-resume-candidate": [
+    "Usage: grok-companion task-resume-candidate [--json]",
+    "",
+    "Reports the Grok thread that `task --resume-last` would continue, if any."
+  ],
+  transfer: [
+    "Usage: grok-companion transfer [--source <claude-jsonl>]",
+    "",
+    "Imports the current Claude Code transcript into Grok as a resumable session."
+  ]
+};
+
 function print(text) {
   process.stdout.write(`${text}\n`);
+}
+
+function wantsHelp(flags) {
+  return HELP_FLAGS.some((flag) => flags.has(flag));
+}
+
+function printSubcommandHelp(name) {
+  print([`grok-companion ${name}`, "", ...SUBCOMMAND_USAGE[name]].join("\n"));
 }
 
 function printJson(payload) {
@@ -99,6 +172,14 @@ async function executeJob({
 }) {
   const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
   const logFile = resolveJobLogFile(cwd, jobId);
+  // The prompt is handed to grok as a file so no shell, tokenizer or clap
+  // parser can rewrite it on the way in (SPEC G2). It is pruned with the job.
+  let promptFile = resolveJobPromptFile(cwd, jobId);
+  try {
+    fs.writeFileSync(promptFile, String(grokOptions.prompt ?? ""), "utf8");
+  } catch {
+    promptFile = null;
+  }
 
   upsertJob(cwd, {
     id: jobId,
@@ -114,11 +195,14 @@ async function executeJob({
     startedAt: new Date().toISOString()
   });
 
-  const outcome = await runGrok(grokOptions, {
-    cwd,
-    logFile,
-    onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
-  });
+  const outcome = await runGrok(
+    { ...grokOptions, promptFile },
+    {
+      cwd,
+      logFile,
+      onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
+    }
+  );
 
   // Warnings raised while building the argv (e.g. a CLI that does not declare
   // `--deny`, which degrades the read-only guarantee) are only known once the
@@ -183,11 +267,46 @@ async function executeJob({
   return { ok, jobId, job: fullJob, payload };
 }
 
+// The prompt must reach Grok byte for byte, so the two file-based input modes
+// bypass tokenize() entirely; positional text stays supported for slash
+// commands, which can only forward one `$ARGUMENTS` string. (SPEC G2/M4)
+function readTaskText(flags, rest) {
+  if (flags.has("--prompt-file")) {
+    const promptPath = path.resolve(flags.get("--prompt-file"));
+    try {
+      return { text: fs.readFileSync(promptPath, "utf8") };
+    } catch (error) {
+      return { error: `Could not read --prompt-file ${promptPath}: ${error instanceof Error ? error.message : error}` };
+    }
+  }
+  if (flags.has("--prompt-stdin")) {
+    try {
+      return { text: fs.readFileSync(0, "utf8") };
+    } catch (error) {
+      return { error: `Could not read the prompt from stdin: ${error instanceof Error ? error.message : error}` };
+    }
+  }
+  return { text: rest.join(" ") };
+}
+
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--model", "--effort"],
-    booleanFlags: ["--json", "--write", "--read-only", "--resume-last", "--wait", "--background"]
+    valueFlags: ["--model", "--effort", "--prompt-file"],
+    booleanFlags: [
+      "--json",
+      "--write",
+      "--read-only",
+      "--resume-last",
+      "--wait",
+      "--background",
+      "--prompt-stdin",
+      ...HELP_FLAGS
+    ]
   });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("task");
+    return;
+  }
   const asJson = flags.has("--json");
   if (errors.length > 0) {
     print(`Invalid arguments: ${errors.join("; ")}`);
@@ -195,7 +314,14 @@ async function commandTask(tokens) {
     return;
   }
 
-  const taskText = rest.join(" ").trim();
+  const input = readTaskText(flags, rest);
+  if (input.error) {
+    print(input.error);
+    process.exitCode = 1;
+    return;
+  }
+  // Trimmed only for the emptiness check: the prompt itself is sent verbatim.
+  const taskText = input.text.trim() ? input.text : "";
   if (!taskText) {
     print("No task text provided. Tell Grok what to investigate, fix, or continue.");
     process.exitCode = 1;
@@ -265,8 +391,12 @@ async function commandTask(tokens) {
 async function commandReview(tokens, { adversarial }) {
   const { flags, rest, errors } = parseFlags(tokens, {
     valueFlags: ["--base", "--scope"],
-    booleanFlags: ["--json", "--wait", "--background"]
+    booleanFlags: ["--json", "--wait", "--background", ...HELP_FLAGS]
   });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp(adversarial ? "adversarial-review" : "review");
+    return;
+  }
   if (errors.length > 0) {
     print(`Invalid arguments: ${errors.join("; ")}`);
     process.exitCode = 1;
@@ -343,8 +473,12 @@ async function commandReview(tokens, { adversarial }) {
 
 function commandSetup(tokens) {
   const { flags } = parseFlags(tokens, {
-    booleanFlags: ["--json", "--enable-review-gate", "--disable-review-gate"]
+    booleanFlags: ["--json", "--enable-review-gate", "--disable-review-gate", ...HELP_FLAGS]
   });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("setup");
+    return;
+  }
   const cwd = process.cwd();
 
   if (flags.has("--enable-review-gate")) {
@@ -459,8 +593,12 @@ function sleep(ms) {
 async function commandStatus(tokens) {
   const { flags, rest } = parseFlags(tokens, {
     valueFlags: ["--timeout-ms"],
-    booleanFlags: ["--json", "--all", "--wait"]
+    booleanFlags: ["--json", "--all", "--wait", ...HELP_FLAGS]
   });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("status");
+    return;
+  }
   const cwd = process.cwd();
   const jobId = rest[0] ?? null;
 
@@ -500,7 +638,11 @@ async function commandStatus(tokens) {
 }
 
 function commandResult(tokens) {
-  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json"] });
+  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json", ...HELP_FLAGS] });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("result");
+    return;
+  }
   const cwd = process.cwd();
   const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
     ["completed", "failed"].includes(candidate.status)
@@ -535,7 +677,11 @@ function commandResult(tokens) {
 }
 
 function commandCancel(tokens) {
-  const { rest } = parseFlags(tokens, { booleanFlags: [] });
+  const { flags, rest } = parseFlags(tokens, { booleanFlags: [...HELP_FLAGS] });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("cancel");
+    return;
+  }
   const cwd = process.cwd();
   const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
     ["running", "queued"].includes(candidate.status)
@@ -566,7 +712,11 @@ function commandCancel(tokens) {
 }
 
 function commandTaskResumeCandidate(tokens) {
-  const { flags } = parseFlags(tokens, { booleanFlags: ["--json"] });
+  const { flags } = parseFlags(tokens, { booleanFlags: ["--json", ...HELP_FLAGS] });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("task-resume-candidate");
+    return;
+  }
   const cwd = process.cwd();
   const sessionId = claudeSessionId();
   const candidates = listJobs(cwd).filter(
@@ -619,7 +769,11 @@ function extractImportedSessionId(stdout) {
 }
 
 function commandTransfer(tokens) {
-  const { flags } = parseFlags(tokens, { valueFlags: ["--source"] });
+  const { flags } = parseFlags(tokens, { valueFlags: ["--source"], booleanFlags: [...HELP_FLAGS] });
+  if (wantsHelp(flags)) {
+    printSubcommandHelp("transfer");
+    return;
+  }
   if (!requireGrokReady({ asJson: false })) {
     return;
   }
@@ -681,14 +835,17 @@ function commandHelp() {
       "",
       "Subcommands:",
       "  setup [--json] [--enable-review-gate|--disable-review-gate]",
-      "  task [--json] [--model <m>] [--effort <e>] [--write|--read-only] [--resume-last] <task text>",
+      "  task [--json] [--model <m>] [--effort <e>] [--write|--read-only] [--resume-last]",
+      "       [--prompt-file <path> | --prompt-stdin | <task text>]",
       "  review [--base <ref>] [--scope auto|working-tree|branch]",
       "  adversarial-review [--base <ref>] [--scope ...] [focus text]",
       "  status [job-id] [--all] [--wait] [--timeout-ms <ms>] [--json]",
       "  result [job-id] [--json]",
       "  cancel [job-id]",
       "  task-resume-candidate [--json]",
-      "  transfer [--source <claude-jsonl>]"
+      "  transfer [--source <claude-jsonl>]",
+      "",
+      "Run `<subcommand> --help` for the full option list of any subcommand."
     ].join("\n")
   );
 }

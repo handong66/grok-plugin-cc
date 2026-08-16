@@ -185,6 +185,7 @@ export function getGrokCapabilities({ refresh = false } = {}) {
 // it. `-p` and `--output-format` are deliberately absent: dropping those would
 // start an interactive session instead of failing loudly.
 const OPTIONAL_FLAG_ALIASES = {
+  "--prompt-file": ["--prompt-file"],
   "--no-memory": ["--no-memory"],
   "--resume": ["--resume", "-r"],
   "-m": ["-m", "--model"],
@@ -198,6 +199,7 @@ const OPTIONAL_FLAG_ALIASES = {
 
 export function buildGrokArgsDetailed({
   prompt,
+  promptFile = null,
   model = null,
   effort = null,
   resumeSessionId = null,
@@ -231,7 +233,24 @@ export function buildGrokArgsDetailed({
     }
   };
 
-  emit("-p", prompt);
+  // SPEC G2/M4: the prompt travels as a file whenever the CLI declares
+  // `--prompt-file`. Passing it as an argv element is what let shell and
+  // tokenize() rewrite it (49% of recorded prompts arrived flattened, and one
+  // 2026-07-22 run was lost when prompt fragments were executed as commands).
+  if (promptFile && supports("--prompt-file")) {
+    emit("--prompt-file", promptFile);
+  } else if (String(prompt ?? "").startsWith("-") && (!declared || declared.has("--single"))) {
+    // `-p, --single <PROMPT>` is a clap option, so a value beginning with `-`
+    // is read as another flag (`a value is required for '--single <PROMPT>'`,
+    // job task-mrqlhmax-dj8vpo). `--long=value` is the one form clap always
+    // takes as a value.
+    args.push(`--single=${prompt}`);
+    if (!flags.includes("--single")) {
+      flags.push("--single");
+    }
+  } else {
+    emit("-p", prompt);
+  }
   emit("--output-format", "json");
   if (supports("--no-memory")) {
     emit("--no-memory");

@@ -19,7 +19,9 @@ const {
   resolveStateDir,
   resolveStateFile,
   resolveStateRoot,
+  resolveJobPromptFile,
   generateJobId,
+  updateState,
   STATE_OWNER
 } = await import("../plugins/grok/scripts/lib/state.mjs");
 
@@ -47,6 +49,30 @@ test("listJobs returns newest-first and prunes past the cap", () => {
   const jobs = listJobs(cwd);
   assert.ok(jobs.length <= 50);
   assert.equal(jobs[0].id, "bulk-59");
+});
+
+// SPEC G2: the prompt now lives on disk next to the payload and the log, so the
+// MAX_JOBS sweep has to reclaim it too instead of leaking one file per run.
+test("pruning a job removes its prompt file along with payload and log", () => {
+  const pruneCwd = makeTempDir("grok-prune-workspace");
+  upsertJob(pruneCwd, { id: "grok-task-oldest", kind: "task", status: "completed" });
+  const promptFile = resolveJobPromptFile(pruneCwd, "grok-task-oldest");
+  fs.writeFileSync(promptFile, "prompt body", "utf8");
+  assert.ok(fs.existsSync(promptFile));
+
+  updateState(pruneCwd, (state) => {
+    for (let index = 0; index < 50; index += 1) {
+      state.jobs.unshift({
+        id: `grok-task-newer-${index}`,
+        kind: "task",
+        status: "completed",
+        updatedAt: new Date(Date.now() + 1000 + index).toISOString()
+      });
+    }
+  });
+
+  assert.equal(findJob(pruneCwd, "grok-task-oldest"), null, "the oldest job should have been pruned");
+  assert.equal(fs.existsSync(promptFile), false, "its prompt file must be reclaimed with it");
 });
 
 test("config round-trips", () => {
