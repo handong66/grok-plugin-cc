@@ -5,6 +5,16 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- `task` now has a machine-readable output channel. `task --json` emits
+  `finalText`, `structuredOutput` and `narration` alongside the existing
+  `rawOutput`, splitting Grok's prose from the JSON object inside it (fenced
+  block first, otherwise the last balanced top-level object, with string-aware
+  scanning). All 41 recorded jobs stored `structuredOutput: null`, which is why
+  29 of 89 companion calls ended in hand-built shell filters that became their
+  own failure source. `task --json-schema <file|inline>` reuses the review
+  path's schema plumbing, `task --expect-json` fails a run whose answer carries
+  no object (new code `structured_output_missing`), and `result <id> --raw`
+  prints Grok's output with no rendering and no footer. (SPEC GC1)
 - `--state-dir <path>` (and `GROK_COMPANION_STATE_DIR`) pin the runtime to one
   exact job store, in front of any subcommand. This is the escape hatch the
   2026-07-21 `No job found` dead end needed: the job was on disk, in a store the

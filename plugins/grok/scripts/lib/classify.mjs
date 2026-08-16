@@ -79,6 +79,14 @@ const STOP_REASON_CODES = {
   }
 };
 
+// `--expect-json` asked for a machine-readable answer and got prose. (SPEC GC1)
+const STRUCTURED_OUTPUT_MISSING = {
+  code: "structured_output_missing",
+  retryable: true,
+  guidance:
+    "Grok answered, but not with the machine-readable object --expect-json requires. Re-run with --json-schema <file|inline> so the contract is explicit, or read `finalText` instead of `structuredOutput`."
+};
+
 const EMPTY_OUTPUT = {
   code: "empty_output",
   retryable: true,
@@ -96,7 +104,8 @@ export function classifyFailure({
   parsedError = null,
   durationMs = null,
   stopReason = null,
-  emptyOutput = false
+  emptyOutput = false,
+  structuredOutputMissing = false
 } = {}) {
   const evidence = [spawnError ?? "", parsedError ?? "", stderrTail ?? ""].join("\n");
 
@@ -144,6 +153,10 @@ export function classifyFailure({
     return { ...EMPTY_OUTPUT };
   }
 
+  if (structuredOutputMissing) {
+    return { ...STRUCTURED_OUTPUT_MISSING };
+  }
+
   return {
     code: "worker_error",
     retryable: false,
@@ -173,6 +186,7 @@ export const FAILURE_CODES = [
   "max_turns_reached",
   "cancelled_output",
   "empty_output",
+  "structured_output_missing",
   "timeout",
   "network_error",
   "worker_error"

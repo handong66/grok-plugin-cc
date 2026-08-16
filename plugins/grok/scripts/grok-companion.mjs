@@ -12,6 +12,7 @@ import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
 import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
+import { splitFinalOutput } from "./lib/output.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
   describePrompt,
@@ -79,7 +80,9 @@ const SUBCOMMAND_USAGE = {
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
-    "  --resume-last         continue the most recent resumable Grok thread for this repository"
+    "  --resume-last         continue the most recent resumable Grok thread for this repository",
+    "  --json-schema <s>     ask Grok for JSON matching this schema (file path or inline JSON)",
+    "  --expect-json         fail the run when the answer carries no machine-readable object"
   ],
   review: [
     "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--json]",
@@ -97,9 +100,10 @@ const SUBCOMMAND_USAGE = {
     "Without a job id, lists this session's jobs (--all for every job in this repository)."
   ],
   result: [
-    "Usage: grok-companion result [job-id] [--json]",
+    "Usage: grok-companion result [job-id] [--json] [--raw]",
     "",
-    "Prints the stored output of a finished job; defaults to the most recent finished job."
+    "Prints the stored output of a finished job; defaults to the most recent finished job.",
+    "  --raw   print Grok's own output only, with no rendering and no job footer"
   ],
   cancel: ["Usage: grok-companion cancel [job-id]", "", "Terminates a running Grok job and its process tree."],
   "task-resume-candidate": [
@@ -168,6 +172,31 @@ function loadReviewSchema() {
   return JSON.parse(fs.readFileSync(REVIEW_SCHEMA_PATH, "utf8"));
 }
 
+// `--json-schema` takes a path or inline JSON, so the review path's schema
+// plumbing is reusable from `task`. (SPEC GC1)
+function loadJsonSchemaArgument(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    return { error: "--json-schema requires a file path or inline JSON." };
+  }
+  if (!raw.startsWith("{")) {
+    try {
+      return { schema: JSON.parse(fs.readFileSync(path.resolve(raw), "utf8")) };
+    } catch (error) {
+      return {
+        error: `Could not read --json-schema ${raw}: ${error instanceof Error ? error.message : error}`
+      };
+    }
+  }
+  try {
+    return { schema: JSON.parse(raw) };
+  } catch (error) {
+    return {
+      error: `--json-schema is neither a readable file nor valid JSON: ${error instanceof Error ? error.message : error}`
+    };
+  }
+}
+
 async function executeJob({
   kind,
   cwd,
@@ -175,6 +204,7 @@ async function executeJob({
   promptPreview,
   model = null,
   effort = null,
+  expectJson = false,
   warnings = []
 }) {
   const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
@@ -224,12 +254,20 @@ async function executeJob({
   // string used to pass, so empty answers were recorded as completed with exit
   // 0 and every programmatic caller treated them as success. (SPEC G6)
   const emptyOutput = typeof parsed.text === "string" && parsed.text.trim().length === 0;
+  // The answer and the machine-readable part of it are separated here rather
+  // than by the caller: 29 of 89 recorded companion calls ended in a hand-built
+  // shell filter, and those filters became their own failure source. (SPEC GC1)
+  const split = splitFinalOutput(parsed.text ?? outcome.stdout ?? "", {
+    structuredOutput: parsed.structuredOutput ?? null
+  });
+  const structuredOutputMissing = Boolean(expectJson) && !split.structuredOutput;
   const ok =
     outcome.exitCode === 0 &&
     !outcome.spawnError &&
     !grokError &&
     typeof parsed.text === "string" &&
     !emptyOutput &&
+    !structuredOutputMissing &&
     !isBadStopReason(parsed.stopReason);
   // A typed code with a next step, computed from the process-level evidence
   // only (never from Grok's own answer text). (SPEC G5)
@@ -242,7 +280,8 @@ async function executeJob({
         parsedError: grokError,
         durationMs: outcome.durationMs,
         stopReason: parsed.stopReason ?? null,
-        emptyOutput
+        emptyOutput,
+        structuredOutputMissing
       });
   // grok reports turns, cost and per-model usage in its headless payload and
   // this runtime used to throw all three away, which is why all 41 recorded
@@ -261,7 +300,9 @@ async function executeJob({
     modelUsage,
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
-    structuredOutput: parsed.structuredOutput ?? null,
+    finalText: split.finalText,
+    narration: split.narration,
+    structuredOutput: split.structuredOutput,
     stopReason: parsed.stopReason ?? null,
     grokSessionId: parsed.sessionId ?? null,
     exitCode: outcome.exitCode,
@@ -343,7 +384,7 @@ function readTaskText(flags, rest) {
 
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns"],
+    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns", "--json-schema"],
     booleanFlags: [
       "--json",
       "--write",
@@ -352,6 +393,7 @@ async function commandTask(tokens) {
       "--wait",
       "--background",
       "--prompt-stdin",
+      "--expect-json",
       ...HELP_FLAGS
     ]
   });
@@ -380,6 +422,19 @@ async function commandTask(tokens) {
     return;
   }
 
+  // Argument validation happens before the probe and before any job record, so
+  // a malformed call can never burn a job slot. (SPEC G2 / GC4)
+  let jsonSchema = null;
+  if (flags.has("--json-schema")) {
+    const loaded = loadJsonSchemaArgument(flags.get("--json-schema"));
+    if (loaded.error) {
+      print(loaded.error);
+      process.exitCode = 1;
+      return;
+    }
+    jsonSchema = loaded.schema;
+  }
+
   const availability = requireGrokReady({ asJson });
   if (!availability) {
     return;
@@ -406,12 +461,14 @@ async function commandTask(tokens) {
     model: flags.get("--model") ?? null,
     effort: flags.get("--effort") ?? null,
     promptPreview: taskText,
+    expectJson: flags.has("--expect-json"),
     warnings,
     grokOptions: {
       prompt: taskText,
       model: flags.get("--model") ?? null,
       effort: flags.get("--effort") ?? null,
       maxTurns: flags.get("--max-turns") ?? null,
+      jsonSchema,
       resumeSessionId,
       readOnly,
       alwaysApprove: !readOnly
@@ -423,6 +480,11 @@ async function commandTask(tokens) {
     printJson({
       ok,
       jobId,
+      // The answer, the machine-readable part of it, and the prose around that
+      // part — the caller no longer has to grep stdout for a JSON object.
+      finalText: payload.finalText,
+      structuredOutput: payload.structuredOutput,
+      narration: payload.narration,
       rawOutput: payload.rawOutput,
       grokSessionId: payload.grokSessionId,
       stopReason: payload.stopReason,
@@ -694,7 +756,7 @@ async function commandStatus(tokens) {
 }
 
 function commandResult(tokens) {
-  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json", ...HELP_FLAGS] });
+  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json", "--raw", ...HELP_FLAGS] });
   if (wantsHelp(flags)) {
     printSubcommandHelp("result");
     return;
@@ -727,6 +789,10 @@ function commandResult(tokens) {
 
   if (flags.has("--json")) {
     printJson({ job, payload: { ...payload, rendered: undefined } });
+  } else if (flags.has("--raw")) {
+    // Grok's own output, nothing added: for callers that pipe this into a
+    // parser and were otherwise re-deriving it from the rendered view.
+    print(String(payload.rawOutput ?? "").trim());
   } else {
     print(payload.rendered ?? String(payload.rawOutput ?? "").trim() ?? "[no output stored]");
   }
