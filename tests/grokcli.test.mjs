@@ -33,9 +33,10 @@ test("buildGrokArgs passes model, effort, resume, schema, verbatim and rules thr
 test("read-only runs deny the write tools and never auto-approve", () => {
   const args = buildGrokArgs({ prompt: "p", readOnly: true, alwaysApprove: true });
   const denied = valuesAfter(args, "--deny");
-  for (const rule of ["Write", "Edit", "MultiEdit"]) {
-    assert.ok(denied.includes(rule), `expected --deny ${rule} in ${JSON.stringify(denied)}`);
-  }
+  // grok 1.0.3 rejects NotebookEdit with `unsupported tool prefix`, which made
+  // every read-only run (the task default, both review commands and the stop
+  // gate) fail in ~170ms. This set is the one smoke-tested against the real CLI.
+  assert.deepEqual(denied, ["Write", "Edit", "MultiEdit"]);
   assert.ok(!args.includes("--always-approve"), "read-only must never auto-approve");
 });
 

@@ -6,7 +6,10 @@ export const MODEL_ALIASES = {
   composer: "grok-composer-2.5-fast"
 };
 
-const READ_ONLY_DENY_RULES = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+// grok 1.0.3 rejects rules whose tool prefix it does not know (`--deny
+// "NotebookEdit": unsupported tool prefix`), which killed every read-only run
+// in ~170ms. Keep this set to prefixes smoke-tested against the real CLI.
+const READ_ONLY_DENY_RULES = ["Write", "Edit", "MultiEdit"];
 const STDERR_TAIL_CHARS = 4000;
 
 export function resolveModelAlias(model) {

@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 
-import { makeFakeEnv, makeTempGitRepo, readRunArgs, runCompanion, valueAfter } from "./helpers.mjs";
+import {
+  makeFakeEnv,
+  makeTempGitRepo,
+  readRunArgs,
+  runCompanion,
+  valueAfter,
+  valuesAfter
+} from "./helpers.mjs";
 
 test("setup --json reports a ready fake grok", () => {
   const fake = makeFakeEnv();
@@ -50,6 +57,34 @@ test("task --write auto-approves and stores a resumable job", () => {
   const resumed = runCompanion(["task", "--json", "--write", "--resume-last", "continue"], { env: fake.env, cwd });
   assert.equal(JSON.parse(resumed.stdout).ok, true);
   assert.equal(valueAfter(readRunArgs(fake), "--resume"), "01a00943-0000-7000-8000-0000feedface");
+});
+
+test("task defaults to read-only and every deny rule is one grok accepts", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "read-only answer" } });
+  const result = runCompanion(["task", "--json", "diagnose", "only"], { env: fake.env, cwd: makeTempGitRepo() });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true, `read-only task failed: ${payload.stderrTail ?? ""}`);
+  assert.equal(payload.rawOutput, "read-only answer");
+
+  const runArgs = readRunArgs(fake);
+  assert.deepEqual(valuesAfter(runArgs, "--deny"), ["Write", "Edit", "MultiEdit"]);
+  assert.ok(!runArgs.includes("--always-approve"), "read-only must never auto-approve");
+});
+
+test("review runs read-only and parses structured findings", () => {
+  const fake = makeFakeEnv({ mode: "review-json" });
+  const result = runCompanion(["review", "--json"], { env: fake.env, cwd: makeTempGitRepo() });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true, `review failed: ${result.stdout}`);
+  assert.equal(payload.review.verdict, "needs-attention");
+  assert.equal(payload.review.findings.length, 1);
+
+  const runArgs = readRunArgs(fake);
+  assert.deepEqual(valuesAfter(runArgs, "--deny"), ["Write", "Edit", "MultiEdit"]);
+  assert.ok(runArgs.includes("--verbatim"));
+  assert.match(valueAfter(runArgs, "-p"), /app\.mjs/, "review prompt should inline the untracked file");
 });
 
 test("failed runs surface stderr and a non-zero exit", () => {
