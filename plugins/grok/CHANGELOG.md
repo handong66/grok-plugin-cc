@@ -5,6 +5,21 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- A run announces its job id before it starts: `Job: <id> (running)` on stdout,
+  or on stderr when `--json` is in play so the envelope stays parseable. Claude
+  Code moves a Bash call to the background after 120s and 17% of recorded jobs
+  ran longer than that; the caller used to be left with no handle to poll.
+  (SPEC G4)
+- Every run now has a hard deadline (15 minutes by default; `--timeout-ms <ms>`
+  on `task` / `review` / `adversarial-review`, `GROK_COMPANION_RUN_TIMEOUT_MS`,
+  or the `runTimeoutMs` store config key). Expiry terminates the whole detached
+  process group (SIGTERM, then SIGKILL) and classifies the run as `timeout`.
+  Before this a wedged grok had no timeout at all. (SPEC G4)
+- Orphan recovery: `status`, `result`, `cancel` and `task-resume-candidate`
+  close out any `running` record whose worker pid is gone as
+  `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
+  a live pid, or an update in the last 15 seconds are left alone, so a run
+  finishing in another process is never stolen from under it. (SPEC G4)
 - `setup --self-test` spends one real Grok turn on a bounded read-only probe
   built from the exact flag set this runtime sends (`--prompt-file`,
   `--output-format json`, `--no-memory`, `--max-turns 1`, the read-only deny

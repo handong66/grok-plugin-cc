@@ -10,3 +10,6 @@ export const PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
 // runtime at one exact job store (also settable with `--state-dir <path>`).
 // Unlike DATA_DIR_ENV this is not a root — it *is* the workspace store.
 export const STATE_DIR_ENV = "GROK_COMPANION_STATE_DIR";
+// Hard deadline for one grok run, in milliseconds (also `--timeout-ms`, also
+// the `runTimeoutMs` store config key). (SPEC G4)
+export const RUN_TIMEOUT_ENV = "GROK_COMPANION_RUN_TIMEOUT_MS";

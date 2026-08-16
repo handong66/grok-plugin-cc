@@ -7,13 +7,23 @@ function signalTarget(target, signal) {
   }
 }
 
-function isAlive(pid) {
+// Signal 0 only checks whether the pid can be signalled, so a worker that died
+// while its job record still says `running` is detectable after the fact.
+export function isProcessAlive(pid) {
+  if (!Number.isFinite(pid) || pid <= 0) {
+    return false;
+  }
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else: alive.
+    return error?.code === "EPERM";
   }
+}
+
+function isAlive(pid) {
+  return isProcessAlive(pid);
 }
 
 function sleepMs(ms) {

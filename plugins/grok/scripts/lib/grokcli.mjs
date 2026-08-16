@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 
+import { terminateProcessTree } from "./process.mjs";
 import { readCacheFile, writeCacheFile } from "./state.mjs";
+
+// A run had no timeout at all and the child is detached, so a hung grok kept
+// its job record on `running` for ever with nothing left to write to it.
+// Fifteen minutes is above the slowest recorded completion (173s) by an order
+// of magnitude, so it only ever fires on a run that is genuinely stuck.
+// (SPEC G4)
+export const DEFAULT_RUN_TIMEOUT_MS = 15 * 60 * 1000;
 
 export const MODEL_ALIASES = {
   fast: "grok-composer-2.5-fast",
@@ -328,11 +336,15 @@ function parseHeadlessOutput(stdout) {
 
 // Runs one headless grok turn. The child is detached into its own process
 // group so `cancel` and session teardown can terminate the whole tree.
-export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
+export function runGrok(
+  options,
+  { cwd, logFile = null, onSpawn = null, timeoutMs = DEFAULT_RUN_TIMEOUT_MS } = {}
+) {
   const capabilities = options.capabilities === undefined ? getGrokCapabilities() : options.capabilities;
   const { args, flags, omittedFlags, warnings } = buildGrokArgsDetailed({ ...options, capabilities });
   const startedAt = Date.now();
   const logStream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : null;
+  const deadlineMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : null;
 
   return new Promise((resolve) => {
     const child = spawn("grok", args, {
@@ -347,6 +359,26 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
 
     let stdout = "";
     let stderrTail = "";
+    let timedOut = false;
+    // SIGTERM to the whole process group, then SIGKILL — the same path `cancel`
+    // uses, so a deadline cannot leave the detached child behind as an orphan.
+    const deadline = deadlineMs
+      ? setTimeout(() => {
+          timedOut = true;
+          const note = `grok-companion: the run exceeded its ${Math.round(deadlineMs / 1000)}s deadline; terminating (SIGTERM)\n`;
+          stderrTail = (stderrTail + note).slice(-STDERR_TAIL_CHARS);
+          logStream?.write(note);
+          terminateProcessTree(child.pid ?? Number.NaN);
+        }, deadlineMs)
+      : null;
+    const settle = (outcome) => {
+      if (deadline) {
+        clearTimeout(deadline);
+      }
+      logStream?.end();
+      resolve({ ...outcome, timedOut, deadlineMs, flags, omittedFlags, warnings });
+    };
+
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
     });
@@ -357,31 +389,23 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
     });
 
     child.on("error", (error) => {
-      logStream?.end();
-      resolve({
+      settle({
         exitCode: null,
         spawnError: error.message,
         parsed: null,
         stdout: "",
         stderrTail,
-        flags,
-        omittedFlags,
-        warnings,
         durationMs: Date.now() - startedAt
       });
     });
 
     child.on("close", (code) => {
-      logStream?.end();
-      resolve({
+      settle({
         exitCode: code,
         spawnError: null,
         parsed: parseHeadlessOutput(stdout),
         stdout,
         stderrTail,
-        flags,
-        omittedFlags,
-        warnings,
         durationMs: Date.now() - startedAt
       });
     });

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { tokenize, parseFlags } from "./lib/args.mjs";
 import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
-import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
+import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
 import { loadHeadlessPreamble, loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
@@ -24,7 +24,7 @@ import {
   renderTaskFailure,
   renderTaskOutput
 } from "./lib/render.mjs";
-import { SESSION_ID_ENV, STATE_DIR_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
+import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, STATE_DIR_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
   findJob,
   generateJobId,
@@ -32,6 +32,7 @@ import {
   isForeignJobId,
   listJobs,
   readJobFile,
+  reconcileOrphanJobs,
   resolveCacheFile,
   resolveJobLogFile,
   resolveJobPromptFile,
@@ -84,18 +85,19 @@ const SUBCOMMAND_USAGE = {
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
+    "  --timeout-ms <ms>     hard deadline for this run (default 15m; also GROK_COMPANION_RUN_TIMEOUT_MS)",
     "  --resume-last         continue the most recent resumable Grok thread for this repository",
     "  --json-schema <s>     ask Grok for JSON matching this schema (file path or inline JSON)",
     "  --expect-json         fail the run when the answer carries no machine-readable object",
     "  --no-preamble         do not send the headless delegation preamble as `grok --rules`"
   ],
   review: [
-    "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--json]",
+    "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--timeout-ms <ms>] [--json]",
     "",
     "Runs a read-only Grok review of local git changes and renders the structured verdict."
   ],
   "adversarial-review": [
-    "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch] [--json] [focus text]",
+    "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch] [--timeout-ms <ms>] [--json] [focus text]",
     "",
     "Runs a read-only adversarial Grok review of local git changes."
   ],
@@ -145,6 +147,30 @@ function claudeSessionId() {
 
 function finiteOrNull(value) {
   return Number.isFinite(value) ? value : null;
+}
+
+// Deadline for one grok run: explicit flag, then env, then the store config,
+// then the built-in default. (SPEC G4)
+function resolveRunTimeoutMs(cwd, flagValue) {
+  for (const candidate of [flagValue, process.env[RUN_TIMEOUT_ENV], getConfig(cwd).runTimeoutMs]) {
+    const ms = Number(candidate);
+    if (Number.isFinite(ms) && ms > 0) {
+      return ms;
+    }
+  }
+  return DEFAULT_RUN_TIMEOUT_MS;
+}
+
+// The job handle must never land inside a `--json` envelope, so it goes to
+// stderr there; Claude Code shows the caller both streams either way.
+function makeAnnouncer(asJson) {
+  return (line) => {
+    if (asJson) {
+      process.stderr.write(`${line}\n`);
+    } else {
+      print(line);
+    }
+  };
 }
 
 // An inconclusive probe is not a refusal: only `available:false` or an
@@ -210,7 +236,9 @@ async function executeJob({
   model = null,
   effort = null,
   expectJson = false,
-  warnings = []
+  warnings = [],
+  timeoutMs = null,
+  announce = null
 }) {
   const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
   const logFile = resolveJobLogFile(cwd, jobId);
@@ -238,11 +266,18 @@ async function executeJob({
     startedAt: new Date().toISOString()
   });
 
+  // The handle goes out before the run starts. Claude Code moves a Bash call to
+  // the background after 120s and 17% of recorded jobs ran longer than that; a
+  // caller cut off at the wall used to be left with no id to poll at all.
+  // (SPEC G4)
+  announce?.(`Job: ${jobId} (running)`);
+
   const outcome = await runGrok(
     { ...grokOptions, promptFile },
     {
       cwd,
       logFile,
+      timeoutMs: timeoutMs ?? undefined,
       onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
     }
   );
@@ -292,7 +327,8 @@ async function executeJob({
         durationMs: outcome.durationMs,
         stopReason: parsed.stopReason ?? null,
         emptyOutput,
-        structuredOutputMissing
+        structuredOutputMissing,
+        timedOut: Boolean(outcome.timedOut)
       });
   // grok reports turns, cost and per-model usage in its headless payload and
   // this runtime used to throw all three away, which is why all 41 recorded
@@ -339,6 +375,7 @@ async function executeJob({
     stderrTail: outcome.stderrTail,
     grokFlags: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
+    timedOut: Boolean(outcome.timedOut),
     durationMs: outcome.durationMs
   };
 
@@ -415,7 +452,7 @@ function readTaskText(flags, rest) {
 
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns", "--json-schema"],
+    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns", "--json-schema", "--timeout-ms"],
     booleanFlags: [
       "--json",
       "--write",
@@ -495,6 +532,8 @@ async function commandTask(tokens) {
     promptPreview: taskText,
     expectJson: flags.has("--expect-json"),
     warnings,
+    timeoutMs: resolveRunTimeoutMs(cwd, flags.get("--timeout-ms")),
+    announce: makeAnnouncer(asJson),
     grokOptions: {
       prompt: taskText,
       model: flags.get("--model") ?? null,
@@ -543,7 +582,7 @@ async function commandTask(tokens) {
 
 async function commandReview(tokens, { adversarial }) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--base", "--scope"],
+    valueFlags: ["--base", "--scope", "--timeout-ms"],
     booleanFlags: ["--json", "--wait", "--background", ...HELP_FLAGS]
   });
   if (wantsHelp(flags)) {
@@ -593,6 +632,8 @@ async function commandReview(tokens, { adversarial }) {
     kind: adversarial ? "adversarial-review" : "review",
     cwd,
     warnings,
+    timeoutMs: resolveRunTimeoutMs(cwd, flags.get("--timeout-ms")),
+    announce: makeAnnouncer(asJson),
     promptPreview: adversarial
       ? `adversarial review of ${reviewInput.label}${focus ? `: ${focus}` : ""}`
       : `review of ${reviewInput.label}`,
@@ -852,6 +893,9 @@ async function commandStatus(tokens) {
     return;
   }
   const cwd = process.cwd();
+  // A `running` record whose worker is gone is closed out before anything is
+  // reported, so status never shows a job that nothing will ever finish.
+  reconcileOrphanJobs(cwd);
   const jobId = rest[0] ?? null;
 
   if (jobId) {
@@ -896,6 +940,7 @@ function commandResult(tokens) {
     return;
   }
   const cwd = process.cwd();
+  reconcileOrphanJobs(cwd);
   const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
     ["completed", "failed"].includes(candidate.status)
   );
@@ -915,7 +960,13 @@ function commandResult(tokens) {
     if (job.status === "running" || job.status === "queued") {
       print(`Job ${job.id} is still ${job.status}. Check /grok:status ${job.id} for progress.`);
     } else {
-      print(`No stored output for job ${job.id} (status: ${job.status}).`);
+      // A reaped orphan has a record but never got the chance to write a
+      // payload; the typed code is the only thing left to explain it.
+      print(
+        `No stored output for job ${job.id} (status: ${job.status}${
+          job.failureCode ? `, ${job.failureCode}` : ""
+        }).${job.summary ? `\n${job.summary}` : ""}`
+      );
     }
     process.exitCode = 1;
     return;
@@ -939,6 +990,7 @@ function commandCancel(tokens) {
     return;
   }
   const cwd = process.cwd();
+  reconcileOrphanJobs(cwd);
   const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
     ["running", "queued"].includes(candidate.status)
   );
@@ -974,6 +1026,7 @@ function commandTaskResumeCandidate(tokens) {
     return;
   }
   const cwd = process.cwd();
+  reconcileOrphanJobs(cwd);
   const sessionId = claudeSessionId();
   const candidates = listJobs(cwd).filter(
     (job) => job.kind === "task" && job.status === "completed" && job.grokSessionId

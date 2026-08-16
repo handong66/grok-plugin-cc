@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { isProcessAlive } from "./process.mjs";
 import { DATA_DIR_ENV, STATE_DIR_ENV } from "./session-env.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
@@ -234,6 +235,47 @@ export function listJobs(cwd) {
 
 export function findJob(cwd, jobId) {
   return listJobs(cwd).find((job) => job.id === jobId) ?? null;
+}
+
+// A worker that is killed (the 120s Bash wall, a reboot, `kill -9`) leaves its
+// job record saying `running` for ever: the child is spawned detached, so
+// nothing else ever writes that record. Any reader of the store closes those
+// out. Deliberately narrow: only records that reached the point of having a
+// pid, whose pid is gone, and which have not been touched for a grace period,
+// so a run finishing in another process is never stolen from under it.
+// (SPEC G4)
+const ORPHAN_GRACE_MS = 15_000;
+export const ORPHAN_SUMMARY = "failed: worker_error (worker died, orphaned run)";
+
+export function reconcileOrphanJobs(cwd, { graceMs = ORPHAN_GRACE_MS, now = Date.now() } = {}) {
+  let jobs;
+  try {
+    jobs = listJobs(cwd);
+  } catch {
+    // A store we may not read (another plugin's) must not break the caller.
+    return [];
+  }
+  const orphans = jobs.filter((job) => {
+    if (job.status !== "running" && job.status !== "queued") {
+      return false;
+    }
+    if (!Number.isFinite(job.childPid) || isProcessAlive(job.childPid)) {
+      return false;
+    }
+    const touchedAt = Date.parse(job.updatedAt ?? job.createdAt ?? "");
+    return !Number.isFinite(touchedAt) || now - touchedAt > graceMs;
+  });
+  for (const job of orphans) {
+    upsertJob(cwd, {
+      id: job.id,
+      status: "failed",
+      failureCode: "worker_error",
+      retryable: false,
+      endedAt: new Date(now).toISOString(),
+      summary: ORPHAN_SUMMARY
+    });
+  }
+  return orphans.map((job) => job.id);
 }
 
 export function setConfig(cwd, key, value) {

@@ -13,7 +13,7 @@
 //
 // Behaviour is steered by env vars:
 //   GROK_FAKE_MODE        success (default) | review-json | fail | silent | empty
-//                         | error-payload | max-turns
+//                         | error-payload | max-turns | hang
 //   GROK_FAKE_AUTH        yes (default) | no | timeout | weird | crash
 //   GROK_FAKE_TEXT        final answer text for success mode
 //   GROK_FAKE_STOP_REASON  stopReason reported by the headless payload
@@ -189,6 +189,13 @@ if (args[0] === "models") {
     fail("error: a value is required for '--single <PROMPT>' but none was supplied", 2);
   }
   if (mode === "silent") {
+    process.exit(0);
+  }
+  if (mode === "hang") {
+    // Never answers: stands in for a wedged run so the deadline has something
+    // real to kill. Blocks here (top-level await) until long after any test
+    // deadline, so nothing below ever runs.
+    await new Promise((resolve) => setTimeout(resolve, 120_000));
     process.exit(0);
   }
   if (mode === "error-payload") {

@@ -97,6 +97,13 @@ const EMPTY_OUTPUT = {
 const WORKER_ERROR_GUIDANCE =
   "The Grok run failed without a recognised cause. Check the stderr below, then /grok:setup if the CLI itself looks wrong.";
 
+const TIMEOUT_RESULT = {
+  code: "timeout",
+  retryable: true,
+  guidance:
+    "The Grok run did not finish in time. Re-run it with Claude Code's Bash `run_in_background: true` and poll /grok:status <id> instead of waiting inline."
+};
+
 export function classifyFailure({
   exitCode = null,
   spawnError = null,
@@ -105,18 +112,20 @@ export function classifyFailure({
   durationMs = null,
   stopReason = null,
   emptyOutput = false,
-  structuredOutputMissing = false
+  structuredOutputMissing = false,
+  timedOut = false
 } = {}) {
   const evidence = [spawnError ?? "", parsedError ?? "", stderrTail ?? ""].join("\n");
 
+  // The runtime's own deadline fired: the process-level evidence is a SIGTERM
+  // we sent, so it is known rather than guessed. (SPEC G4)
+  if (timedOut) {
+    return { ...TIMEOUT_RESULT };
+  }
+
   if (spawnError) {
     if (TIMEOUT_PATTERN.test(spawnError)) {
-      return {
-        code: "timeout",
-        retryable: true,
-        guidance:
-          "The Grok run did not finish in time. Re-run it with Claude Code's Bash `run_in_background: true` and poll /grok:status <id> instead of waiting inline."
-      };
+      return { ...TIMEOUT_RESULT };
     }
     const remote = PATTERNS.find((pattern) => pattern.test.test(evidence));
     if (remote) {
@@ -136,12 +145,7 @@ export function classifyFailure({
   }
 
   if (TIMEOUT_PATTERN.test(evidence)) {
-    return {
-      code: "timeout",
-      retryable: true,
-      guidance:
-        "The Grok run did not finish in time. Re-run it with Claude Code's Bash `run_in_background: true` and poll /grok:status <id> instead of waiting inline."
-    };
+    return { ...TIMEOUT_RESULT };
   }
 
   const byStopReason = STOP_REASON_CODES[String(stopReason ?? "").toLowerCase()];
