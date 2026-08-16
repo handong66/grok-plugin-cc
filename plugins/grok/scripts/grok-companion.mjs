@@ -11,6 +11,7 @@ import { tokenize, parseFlags } from "./lib/args.mjs";
 import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
 import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
+import { findNewerInstalledVersion, readPluginVersion } from "./lib/plugin-meta.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
 import {
@@ -54,6 +55,7 @@ import {
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..");
+const PLUGIN_VERSION = readPluginVersion(ROOT_DIR);
 const REVIEW_SCHEMA_PATH = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
 const REVIEW_RULES =
   "You are running a non-interactive code review job. Never modify files and never run commands with side effects.";
@@ -320,6 +322,7 @@ async function executeJob({
     promptPreview: describePrompt(promptPreview, 160),
     logFile,
     stateDir: resolveStateDir(cwd),
+    runtimeVersion: PLUGIN_VERSION,
     warnings,
     startedAt: new Date().toISOString()
   });
@@ -953,6 +956,10 @@ async function commandSetup(tokens) {
     stopReviewGate: gateEnabled,
     clearedFailureHold: clearedCooldown ? clearedCooldown.code : null,
     nodeVersion: process.version,
+    // Which copy of the plugin answered and where its jobs go: the two facts a
+    // caller that guessed a versioned path has no other way to check.
+    pluginVersion: PLUGIN_VERSION,
+    companionPath: path.join(SCRIPT_DIR, "grok-companion.mjs"),
     stateDir: resolveStateDir(cwd),
     guidance: !availability.available
       ? SETUP_GUIDANCE
@@ -981,6 +988,8 @@ async function commandSetup(tokens) {
   }
 
   const lines = [];
+  lines.push(`Plugin: grok-companion ${PLUGIN_VERSION ?? "(unknown version)"} at ${report.companionPath}`);
+  lines.push(`Job store: ${report.stateDir}`);
   lines.push(
     availability.available
       ? `Grok CLI: ready (${availability.version})`
@@ -1365,7 +1374,9 @@ function commandTransfer(tokens) {
 function commandHelp() {
   print(
     [
-      "grok-companion — helper runtime for the Grok Claude Code plugin",
+      `grok-companion ${PLUGIN_VERSION ?? "(unknown version)"} — helper runtime for the Grok Claude Code plugin`,
+      `Running from: ${SCRIPT_DIR}`,
+      `Job store:    ${resolveStateDir(process.cwd())}`,
       "",
       "Subcommands:",
       "  setup [--json] [--enable-review-gate|--disable-review-gate]",
@@ -1461,7 +1472,23 @@ function takeStateDir(tokens, { scan = "leading" } = {}) {
   return { tokens };
 }
 
+// A caller that pinned itself to an old cached copy has no way to notice; one
+// such call stayed on 0.1.0 for three and a half hours while 0.1.1 was
+// installed, writing its jobs into another plugin's store. (SPEC X5)
+function warnAboutNewerInstall() {
+  const newer = findNewerInstalledVersion(ROOT_DIR);
+  if (!newer) {
+    return;
+  }
+  process.stderr.write(
+    `grok-companion: running ${newer.current}, but ${newer.newer} is installed. Call it as ` +
+      `"\${GROK_COMPANION_BIN:-\${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs}" instead of a versioned path ` +
+      `(this one would be ${path.join(newer.path, "scripts", "grok-companion.mjs")}).\n`
+  );
+}
+
 async function main() {
+  warnAboutNewerInstall();
   // `--state-dir` in front of the subcommand is unambiguous by construction:
   // no prompt can ever reach this position.
   const globalPass = takeStateDir(process.argv.slice(2));

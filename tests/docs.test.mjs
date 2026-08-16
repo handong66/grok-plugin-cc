@@ -41,6 +41,21 @@ test("retrieval of its own job is allowed but bounded, and analysis stays forbid
   }
 });
 
+// SPEC 补充 3 / X5: the two documents a subagent actually reads must give it a
+// stable entry point, because the recorded failure was a prompt that carried a
+// versioned cache path for a version that was not installed.
+test("the forwarder docs point at the stable entry point and ban versioned paths", () => {
+  for (const doc of FORWARDER_DOCS) {
+    const text = read(doc);
+    assert.match(text, /GROK_COMPANION_BIN/, `${doc} must name the exported entry point`);
+    assert.match(text, /version-numbered cache path/i, `${doc} must forbid versioned cache paths`);
+    assert.ok(
+      !/plugins\/cache\/[^\s`]*\/scripts\/grok-companion\.mjs/.test(text.replace(/^.*Never write.*$/gm, "")),
+      `${doc} still contains a usable versioned cache path outside the prohibition`
+    );
+  }
+});
+
 test("the runtime skill documents the prompt-file call shape as the supported one", () => {
   const text = read("skills/grok-cli-runtime/SKILL.md");
   assert.match(text, /task --prompt-file/);

@@ -83,6 +83,13 @@ function truncate(text, maxLength) {
 
 function footer(job) {
   const lines = ["", "---", `Job: ${job.id} (${job.kind}, ${job.status}, ${fmtDuration(job.durationMs)})`];
+  // Which copy of the plugin produced this and where the record lives: callers
+  // have hard-coded versioned cache paths and then lost the job. (SPEC X5)
+  if (job.runtimeVersion || job.stateDir) {
+    lines.push(
+      `Runtime: grok-companion ${job.runtimeVersion ?? "(unknown version)"}${job.stateDir ? ` · store ${job.stateDir}` : ""}`
+    );
+  }
   if (job.grokSessionId) {
     lines.push(`Grok session: ${job.grokSessionId}`);
     lines.push(`Continue in Grok with: grok --resume ${job.grokSessionId}`);

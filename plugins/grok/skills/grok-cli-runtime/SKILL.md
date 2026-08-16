@@ -14,8 +14,14 @@ Primary helper (write the prompt to a file first, then pass the path — this is
 cat > /tmp/grok-rescue-prompt.md <<'GROK_PROMPT_EOF'
 <the full prompt, verbatim, newlines and quotes intact>
 GROK_PROMPT_EOF
-node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task --prompt-file /tmp/grok-rescue-prompt.md [routing flags]
+node "${GROK_COMPANION_BIN:-${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs}" task --prompt-file /tmp/grok-rescue-prompt.md [routing flags]
 ```
+
+Entry-point rule (hard):
+- Always call the companion through `${GROK_COMPANION_BIN:-${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs}`. The plugin's `SessionStart` hook exports `GROK_COMPANION_BIN`; `CLAUDE_PLUGIN_ROOT` is the fallback.
+- Never write an absolute, version-numbered cache path such as `~/.claude/plugins/cache/grok-plugin-cc/grok/0.1.0/scripts/grok-companion.mjs` into a command, a prompt, or a subagent instruction — not even one you just read from disk. Two recorded calls did exactly that while a different version was installed; both also lost `GROK_COMPANION_DATA_DIR`, and one of them produced the `No job found` dead end for a job that was on disk the whole time.
+- Never guess a path or fall back to `find … | head -1`. If neither variable is set, say so and stop.
+- Every run states which copy answered and which store it wrote to (`Runtime:` in the job footer, `pluginVersion`/`companionPath`/`stateDir` in `setup --json`). Check those lines rather than assuming.
 
 Prompt-passing rules:
 - Never put the prompt text itself on the command line. Angle brackets, quotes, brackets, pipes, backticks and newlines are rewritten by the shell and by the runtime's tokenizer, which has silently flattened multi-line prompts and once caused a prompt fragment to be executed as a shell command.

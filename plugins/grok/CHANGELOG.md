@@ -20,6 +20,19 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- A stable entry point. The `SessionStart` hook exports `GROK_COMPANION_BIN`
+  (absolute path to this session's `grok-companion.mjs`), and the rescue agent
+  and runtime skill now require
+  `${GROK_COMPANION_BIN:-${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs}`,
+  forbidding version-numbered cache paths and `find | head -1` guessing —
+  recorded calls hard-coded `.../grok/0.1.0/...` while 0.1.1 was installed,
+  lost `GROK_COMPANION_DATA_DIR` with it, and produced a `No job found` dead
+  end for a job that was on disk the whole time. Every surface now states which
+  copy answered and where its jobs went: `--help` (version, directory, store),
+  the job footer (`Runtime: grok-companion <version> · store <dir>`), and
+  `setup --json` (`pluginVersion`, `companionPath`, `stateDir`). An installed
+  copy that is not the newest one on disk warns on stderr and prints the path
+  of the newer one. (SPEC 补充 3 / X5)
 - `setup --self-test` now also drives one minimal review end to end: a
   synthetic one-line diff through the review prompt, `--json-schema`, the
   schema and `renderReviewOutput`, reporting the verdict, the finding count and
