@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  fmtDuration,
+  firstLine,
+  renderJobList,
+  renderReviewOutput,
+  renderTaskFailure,
+  renderTaskOutput
+} from "../plugins/grok/scripts/lib/render.mjs";
+
+const job = {
+  id: "review-x",
+  kind: "review",
+  status: "completed",
+  durationMs: 65_000,
+  grokSessionId: "01a00943-render"
+};
+
+test("renderReviewOutput orders findings by severity and keeps the session hint", () => {
+  const rendered = renderReviewOutput(job, {
+    structuredOutput: {
+      verdict: "needs-attention",
+      summary: "Two problems.",
+      findings: [
+        { severity: "low", title: "Nit", body: "b", file: "a.js", line_start: 1, line_end: 1, confidence: 0.5, recommendation: "r" },
+        { severity: "critical", title: "Boom", body: "b", file: "b.js", line_start: 2, line_end: 3, confidence: 0.9, recommendation: "r" }
+      ],
+      next_steps: ["fix Boom"]
+    }
+  });
+  assert.match(rendered, /Verdict: NEEDS ATTENTION/);
+  assert.ok(rendered.indexOf("Boom") < rendered.indexOf("Nit"), "critical must render before low");
+  assert.match(rendered, /b\.js:2-3/);
+  assert.match(rendered, /grok --resume 01a00943-render/);
+});
+
+test("renderReviewOutput falls back to raw output when schema parsing failed", () => {
+  const rendered = renderReviewOutput(job, { structuredOutput: null, rawOutput: "free-form review text" });
+  assert.match(rendered, /did not match the expected schema/);
+  assert.match(rendered, /free-form review text/);
+});
+
+test("renderTaskOutput appends the job footer", () => {
+  const rendered = renderTaskOutput(job, { rawOutput: "did the thing" });
+  assert.match(rendered, /did the thing/);
+  assert.match(rendered, /Job: review-x \(review, completed, 1m05s\)/);
+});
+
+test("renderTaskFailure surfaces the stderr tail", () => {
+  const rendered = renderTaskFailure(
+    { ...job, status: "failed" },
+    { exitCode: 1, stderrTail: 'Error: --deny "NotebookEdit": unsupported tool prefix: NotebookEdit' }
+  );
+  assert.match(rendered, /failed \(exit code 1\)/);
+  assert.match(rendered, /unsupported tool prefix/);
+});
+
+test("renderJobList lists one row per job", () => {
+  const rendered = renderJobList(
+    [{ id: "task-1", kind: "task", status: "completed", durationMs: 2000, summary: "done" }],
+    { gateEnabled: false }
+  );
+  assert.match(rendered, /Review gate: disabled/);
+  assert.match(rendered, /task-1 \| task \| completed \| 2s \| done/);
+});
+
+test("format helpers behave", () => {
+  assert.equal(fmtDuration(2_000), "2s");
+  assert.equal(fmtDuration(Number.NaN), "-");
+  assert.equal(firstLine("one\ntwo"), "one");
+});

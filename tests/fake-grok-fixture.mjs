@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+// Emulates the slice of the Grok CLI surface the companion runtime touches, so
+// the suite runs without a real grok install, credentials, or model calls.
+// Shapes are copied from grok 1.0.3 on 2026-08-16:
+//   `grok --version`      -> "grok 1.0.3 (1a29d5bc12d4)"
+//   `grok models`         -> "You are logged in with grok.com.\n\nDefault model: grok-4.6\n..."
+//   `grok -p ... --output-format json`
+//                         -> {"text":"OK","stopReason":"end_turn","sessionId":"01a00943-…",
+//                             "num_turns":1,"total_cost_usd":0.0082,"modelUsage":{…}}
+// The `structuredOutput` key used by the review path has never been observed
+// against the real CLI (the review surface has 0 production runs); it mirrors
+// what grok-companion.mjs reads today and is marked as such.
+//
+// Behaviour is steered by env vars:
+//   GROK_FAKE_MODE        success (default) | review-json | fail | silent | empty
+//                         | error-payload | max-turns
+//   GROK_FAKE_AUTH        yes (default) | no | timeout | weird | crash
+//   GROK_FAKE_TEXT        final answer text for success mode
+//   GROK_FAKE_ARGS_FILE   when set, argv of the headless run is dumped there as JSON
+//   GROK_FAKE_VERSION     version string reported by `grok --version`
+//   GROK_FAKE_HELP_HIDE   comma-separated flags to omit from `grok --help`
+
+import fs from "node:fs";
+import process from "node:process";
+
+const args = process.argv.slice(2);
+const mode = process.env.GROK_FAKE_MODE ?? "success";
+const authMode = process.env.GROK_FAKE_AUTH ?? "yes";
+const version = process.env.GROK_FAKE_VERSION ?? "grok 9.9.9-fake (deadbeefcafe)";
+
+// grok 1.0.3 only accepts these prefixes in --allow/--deny rules. Anything else
+// dies instantly with `unsupported tool prefix`, which is the production failure
+// this fixture exists to reproduce.
+const SUPPORTED_TOOL_PREFIXES = new Set([
+  "Bash",
+  "Edit",
+  "Fetch",
+  "Glob",
+  "Grep",
+  "MultiEdit",
+  "Read",
+  "Search",
+  "Task",
+  "Todo",
+  "WebFetch",
+  "WebSearch",
+  "Write"
+]);
+
+const HELP_FLAGS = [
+  "--agent",
+  "--agents",
+  "--allow",
+  "--always-approve",
+  "-c, --continue",
+  "--cwd",
+  "--debug",
+  "--deny",
+  "--disallowed-tools",
+  "--fork-session",
+  "-h, --help",
+  "--json-schema",
+  "-m, --model",
+  "--max-turns",
+  "--no-memory",
+  "--output-format",
+  "-p, --single",
+  "--permission-mode",
+  "--prompt-file",
+  "-r, --resume",
+  "--reasoning-effort",
+  "--rules",
+  "-s, --session-id",
+  "--tools",
+  "-v, --version",
+  "--verbatim"
+];
+
+function fail(message, code = 1) {
+  process.stderr.write(`${message}\n`);
+  process.exit(code);
+}
+
+if (args[0] === "--version" || args[0] === "-v") {
+  process.stdout.write(`${version}\n`);
+  process.exit(0);
+}
+
+if (args[0] === "--help" || args[0] === "-h") {
+  const hidden = new Set(
+    String(process.env.GROK_FAKE_HELP_HIDE ?? "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  );
+  const lines = ["Grok Build TUI", "", "Usage: grok [OPTIONS] [PROMPT] [COMMAND]", "", "Options:"];
+  for (const entry of HELP_FLAGS) {
+    if (entry.split(/,\s*/).some((flag) => hidden.has(flag))) {
+      continue;
+    }
+    lines.push(`      ${entry} <VALUE>`);
+    lines.push("          Fake flag description");
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
+  process.exit(0);
+}
+
+if (args[0] === "models") {
+  if (authMode === "timeout") {
+    // Outlive the availability probe's timeout without ever answering.
+    setTimeout(() => process.exit(0), 60_000);
+  } else if (authMode === "no") {
+    fail("You are not logged in. Run `grok login` to sign in.", 1);
+  } else if (authMode === "weird") {
+    fail("upstream said something nobody has seen before", 7);
+  } else if (authMode === "crash") {
+    process.stdout.write("");
+    process.exit(3);
+  } else {
+    process.stdout.write(
+      [
+        "You are logged in with grok.com.",
+        "",
+        "Default model: fake-model-1",
+        "",
+        "Available models:",
+        "  * fake-model-1 (default)",
+        "  - fake-model-2",
+        ""
+      ].join("\n")
+    );
+    process.exit(0);
+  }
+} else if (args.includes("-p") || args.includes("--single") || args.includes("--prompt-file")) {
+  if (process.env.GROK_FAKE_ARGS_FILE) {
+    fs.writeFileSync(process.env.GROK_FAKE_ARGS_FILE, JSON.stringify(args, null, 2));
+  }
+
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== "--deny" && args[index] !== "--allow") {
+      continue;
+    }
+    const rule = String(args[index + 1] ?? "");
+    const prefix = rule.split(/[(:]/, 1)[0];
+    if (!SUPPORTED_TOOL_PREFIXES.has(prefix)) {
+      fail(`Error: ${args[index]} "${rule}": unsupported tool prefix: ${prefix}`, 1);
+    }
+  }
+
+  if (mode === "fail") {
+    fail("fake grok exploded: no such model", 1);
+  }
+  if (mode === "silent") {
+    process.exit(0);
+  }
+  if (mode === "error-payload") {
+    // grok reports usage errors as an error payload with exit code 0.
+    process.stdout.write(
+      `${JSON.stringify({ type: "error", message: "invalid --reasoning-effort value" })}\n`
+    );
+    process.exit(0);
+  }
+
+  const sessionId = "01a00943-0000-7000-8000-0000feedface";
+  const payload = {
+    text: mode === "empty" ? "" : (process.env.GROK_FAKE_TEXT ?? "fake final answer"),
+    stopReason: mode === "max-turns" ? "max_turns" : "end_turn",
+    sessionId,
+    num_turns: 1,
+    total_cost_usd: 0.0082,
+    modelUsage: { "fake-model-1": { input_tokens: 8, output_tokens: 2 } }
+  };
+  if (mode === "review-json") {
+    payload.text = "Reviewed the diff.";
+    payload.structuredOutput = {
+      verdict: "needs-attention",
+      summary: "Fake review summary.",
+      findings: [
+        {
+          severity: "high",
+          title: "Fake finding",
+          body: "Something looks wrong.",
+          file: "app.mjs",
+          line_start: 1,
+          line_end: 1,
+          confidence: 0.9,
+          recommendation: "Fix it."
+        }
+      ],
+      next_steps: ["Fix the fake finding."]
+    };
+  }
+  // Informational chatter before the payload: parseHeadlessOutput must skip it.
+  process.stdout.write("Using fake-model-1\n");
+  process.stdout.write(`${JSON.stringify(payload)}\n`);
+  process.exit(0);
+} else {
+  fail(`fake grok: unhandled args ${JSON.stringify(args)}`, 2);
+}
