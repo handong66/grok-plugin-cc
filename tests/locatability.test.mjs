@@ -110,6 +110,54 @@ test("--state-dir still works among the leading options, even behind a value fla
   assert.ok(fs.existsSync(path.join(pinned, "state.json")));
 });
 
+// B2 fix-round-1 regression NB1-1: restricting the flag to the leading option
+// run dropped `result <id> --state-dir <path>` without a word — the exact order
+// a caller writes when a job is on disk in a store they cannot address, i.e.
+// the G7 escape hatch failing in the one situation it exists for. Subcommands
+// that carry no prompt take the flag in any position.
+test("status/result/cancel take --state-dir after the job id", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "trailing pin" } });
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-trailing-store");
+
+  const run = runCompanion(["task", "--json", "--state-dir", pinned, "hi"], { env: fake.env, cwd });
+  assert.equal(run.status, 0, run.stderr);
+  const { jobId } = JSON.parse(run.stdout);
+
+  const status = runCompanion(["status", "--json", jobId, "--state-dir", pinned], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(status.status, 0, status.stdout + status.stderr);
+  assert.equal(JSON.parse(status.stdout).job.id, jobId);
+
+  const result = runCompanion(["result", jobId, "--state-dir", pinned], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /trailing pin/);
+
+  // cancel finds the job too (it is finished, so it declines rather than 404s).
+  const cancel = runCompanion(["cancel", jobId, "--state-dir", pinned], { env: fake.env, cwd });
+  assert.match(cancel.stdout, new RegExp(`${jobId} is already completed`));
+  assert.doesNotMatch(cancel.stdout, /No job found/);
+});
+
+test("a trailing --state-dir without a path is refused, not dropped", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-trailing-typo");
+
+  const run = runCompanion(["task", "--json", "--state-dir", pinned, "hi"], { env: fake.env, cwd });
+  const { jobId } = JSON.parse(run.stdout);
+
+  // The misuse the caller must never have to guess at: the store is named
+  // nowhere, so answering "No job found (searched the default store)" would
+  // send them round the same loop again.
+  const typo = runCompanion(["result", jobId, "--state-dir"], { env: fake.env, cwd });
+  assert.equal(typo.status, 1);
+  assert.match(typo.stdout, /--state-dir requires a path/);
+  assert.doesNotMatch(typo.stdout, /No job found/);
+});
+
 test("--state-dir in front of the subcommand pins the store", () => {
   const fake = makeFakeEnv();
   const cwd = makeTempGitRepo();

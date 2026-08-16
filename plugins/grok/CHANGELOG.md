@@ -48,9 +48,12 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 - `--state-dir <path>` (and `GROK_COMPANION_STATE_DIR`) pin the runtime to one
   exact job store. This is the escape hatch the 2026-07-21 `No job found` dead
   end needed: the job was on disk, in a store the caller could not address. The
-  flag is read in front of the subcommand or among its leading options and is
-  never looked for inside prompt text, so a prompt that merely mentions
-  `--state-dir` keeps its words and its store. (SPEC G7)
+  subcommands that carry no prompt (`status`, `result`, `cancel`, `setup`,
+  `task-resume-candidate`, `transfer`) accept it in any position, so
+  `result <id> --state-dir <path>` works as written. `task`, `review` and
+  `adversarial-review` read it in front of the subcommand or among their leading
+  options only, and never look for it inside prompt text, so a prompt that
+  merely mentions `--state-dir` keeps its words and its store. (SPEC G7)
 - Job records carry the `stateDir` they were written to, so the store is
   recoverable from the record itself. (SPEC G7)
 - `num_turns`, `total_cost_usd` and the `modelUsage` keys reported by grok are

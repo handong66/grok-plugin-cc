@@ -1103,8 +1103,11 @@ function commandHelp() {
       "",
       "Global:",
       "  --state-dir <path>  read and write this exact job store (also GROK_COMPANION_STATE_DIR).",
-      "                      Must sit before the subcommand or among its leading",
-      "                      options — never inside prompt text, which is left verbatim.",
+      "                      status/result/cancel/setup/task-resume-candidate/transfer accept",
+      "                      it in any position, including after the job id. task/review/",
+      "                      adversarial-review read it only before the subcommand or among",
+      "                      their leading options: past that point everything is prompt text,",
+      "                      which is left verbatim.",
       "",
       "Run `<subcommand> --help` for the full option list of any subcommand."
     ].join("\n")
@@ -1127,19 +1130,44 @@ const VALUE_FLAGS_ACROSS_SUBCOMMANDS = new Set([
   "--source"
 ]);
 
-// Pulls a global `--state-dir <path>` out of the leading option run and stops
-// at the first positional token. Scanning the whole token stream (indexOf) let
-// any prompt that merely mentioned the flag — `task explain the --state-dir
-// flag` — silently lose two words AND write the job into a store the caller
-// cannot address: G2/M4's verbatim-prompt guarantee and the very G7 incident
-// this option exists to close, at once. Prompt text is never options, so it is
-// never scanned. (SPEC G7 item 3, G2/M4)
-function takeStateDir(tokens) {
+// Subcommands whose positional arguments are job ids and nothing else. None of
+// them can ever carry prompt text, so `--state-dir` stays unambiguous wherever
+// it sits — including the `result <id> --state-dir <path>` order a caller
+// reaches for first when a job is on disk in a store they cannot address.
+const PROMPT_FREE_SUBCOMMANDS = new Set([
+  "setup",
+  "status",
+  "result",
+  "cancel",
+  "task-resume-candidate",
+  "transfer"
+]);
+
+// Pulls a global `--state-dir <path>` out of the token stream.
+//
+// `scan: "leading"` (the prompt-bearing subcommands — task, review,
+// adversarial-review) stops at the first positional token. Scanning the whole
+// stream there (the old indexOf) let any prompt that merely mentioned the flag
+// — `task explain the --state-dir flag` — silently lose two words AND write the
+// job into a store the caller cannot address: G2/M4's verbatim-prompt guarantee
+// and the very G7 incident this option exists to close, at once.
+//
+// `scan: "anywhere"` (the prompt-free subcommands) keeps walking past
+// positionals, because none of their positionals is prompt text — the only
+// thing the leading-only rule bought there was dropping the flag without a
+// word. Declared `--flag <value>` pairs are still stepped over in both modes so
+// a path that happens to be named `--state-dir` is not mistaken for the flag.
+// (SPEC G7 item 3, G2/M4)
+function takeStateDir(tokens, { scan = "leading" } = {}) {
   for (let index = 0; index < tokens.length; ) {
     const token = tokens[index];
     // `--` ends the option run; anything not starting with `--` is positional.
     if (token === "--" || !token.startsWith("--")) {
-      break;
+      if (scan === "leading") {
+        break;
+      }
+      index += 1;
+      continue;
     }
     if (token === "--state-dir") {
       const value = tokens[index + 1];
@@ -1165,10 +1193,13 @@ async function main() {
     return;
   }
   const [subcommand, ...restArgv] = globalPass.tokens;
+  const scan = PROMPT_FREE_SUBCOMMANDS.has(subcommand) ? "anywhere" : "leading";
   // Slash commands forward `$ARGUMENTS` as one string that needs tokenizing;
   // programmatic callers (like the stop gate) pass pre-split argv whose
   // elements — especially multi-line prompts — must stay verbatim.
-  const subcommandPass = takeStateDir(restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? ""));
+  const subcommandPass = takeStateDir(restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? ""), {
+    scan
+  });
   if (subcommandPass.error) {
     print(subcommandPass.error);
     process.exitCode = 1;
