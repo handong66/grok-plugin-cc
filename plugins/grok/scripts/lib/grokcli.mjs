@@ -65,6 +65,16 @@ export function headlessCancellingModeWarning(mode) {
     "`auto` and `--yolo` both execute tools; a read-only run needs neither."
   );
 }
+// Modes that let grok run tools with nobody approving them. Kept here beside the
+// deny rules because that is what makes them unsafe on a read-only run: the deny
+// set is Write/Edit/MultiEdit, so Bash is never covered. (external review X2)
+export const EXECUTION_CAPABLE_MODES = new Set(["auto", "bypassPermissions", "default"]);
+export function readOnlyExecutionModeWarning(mode) {
+  return (
+    `\`--permission-mode ${mode}\` was dropped: it lets Grok execute tools, and this run is read-only ` +
+    "(its deny rules cover Write, Edit and MultiEdit — never Bash). Use --write for a run that may act."
+  );
+}
 export const PERMISSION_LADDER_DEGRADED_WARNING =
   "this grok build does not declare `--permission-mode`, so the requested mode was dropped and the run used `--always-approve` (which approves Bash too). Run /grok:setup to check the installed CLI.";
 export const YOLO_OVERRIDES_MODE_WARNING =
@@ -403,6 +413,15 @@ export function buildGrokArgsDetailed({
         warnings.push(PERMISSION_LADDER_DEGRADED_WARNING);
       }
     }
+  } else if (requestedMode && EXECUTION_CAPABLE_MODES.has(requestedMode)) {
+    // A read-only run may name a mode (`plan` is the point of the escape hatch),
+    // but never one that lets grok execute tools: the deny rules below cover
+    // Write, Edit and MultiEdit and never Bash, so `--permission-mode auto` on a
+    // read-only run could modify or delete the checkout while the job record
+    // said `read-only (auto)` and the read-only preamble told Grok that nothing
+    // could be approved. `task` refuses this combination outright; this is the
+    // backstop for every other caller. (external review X2)
+    warnings.push(readOnlyExecutionModeWarning(requestedMode));
   } else if (requestedMode && supports("--permission-mode")) {
     emit("--permission-mode", requestedMode);
     permissionSummary = `read-only (${requestedMode})`;

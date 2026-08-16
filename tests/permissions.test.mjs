@@ -13,10 +13,19 @@
 // is headless. So the default is the rung that works, a named mode is still
 // sent verbatim, and the two modes known to cancel are never sent in silence.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 
 import { buildGrokArgsDetailed } from "../plugins/grok/scripts/lib/grokcli.mjs";
-import { makeFakeEnv, makeTempGitRepo, readRunArgs, runCompanion, valueAfter } from "./helpers.mjs";
+import {
+  makeFakeEnv,
+  makeTempGitRepo,
+  ranGrok,
+  readRunArgs,
+  runCompanion,
+  valueAfter
+} from "./helpers.mjs";
 
 // grok 1.0.3: --permission-mode <MODE> [possible values: default, acceptEdits,
 // auto, dontAsk, bypassPermissions, plan]
@@ -171,4 +180,128 @@ test("end to end: --write approves tool execution, a named mode reaches grok, bo
     runCompanion(["status", riskyPayload.jobId], { env: fake.env, cwd }).stdout,
     /Permissions: acceptEdits/
   );
+});
+
+// --- X3: --yolo / --always-approve are write requests -------------------------
+// readOnly was computed from `--write` / `--read-only` alone while alwaysApprove
+// was gated on `!readOnly`, so `task --yolo "fix the thing"` sent the read-only
+// deny set and the read-only preamble ("no shell command can be approved"), no
+// approval flag and no warning — while task --help, the CHANGELOG and
+// commands/rescue.md all call --yolo the explicit spelling of --write.
+for (const flag of ["--yolo", "--always-approve"]) {
+  test(`end to end: ${flag} alone is a write run, not a silent read-only one`, () => {
+    const fake = makeFakeEnv();
+    const cwd = makeTempGitRepo();
+
+    const run = runCompanion(["task", "--json", flag, "fix", "the", "thing"], { env: fake.env, cwd });
+    assert.equal(JSON.parse(run.stdout).ok, true, run.stdout);
+    const args = readRunArgs(fake);
+    assert.ok(args.includes("--always-approve"), `approval flag missing: ${args.join(" ")}`);
+    assert.ok(!args.includes("--deny"), `a write run must not carry the read-only deny set: ${args.join(" ")}`);
+    assert.doesNotMatch(
+      String(valueAfter(args, "--rules") ?? ""),
+      /no shell command can be approved/,
+      "the read-only preamble must not be sent with a run that may act"
+    );
+    assert.match(
+      runCompanion(["status", JSON.parse(run.stdout).jobId], { env: fake.env, cwd }).stdout,
+      /Permissions: always-approve/
+    );
+  });
+}
+
+test("--read-only wins over --yolo, and does not resolve the contradiction in silence", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+
+  const run = runCompanion(["task", "--json", "--read-only", "--yolo", "look"], { env: fake.env, cwd });
+  const payload = JSON.parse(run.stdout);
+  assert.equal(payload.ok, true, run.stdout);
+  const args = readRunArgs(fake);
+  assert.ok(args.includes("--deny"), args.join(" "));
+  assert.ok(!args.includes("--always-approve"), args.join(" "));
+  assert.ok(
+    (payload.warnings ?? []).some((warning) => /--read-only wins/.test(warning)),
+    run.stdout
+  );
+});
+
+// --- X2: a read-only run may not carry an execution-capable mode -------------
+// The deny rules are Write/Edit/MultiEdit and never Bash, and `--permission-mode
+// auto` was measured running a command and writing a file (2026-08-16, grok
+// 1.0.3). So `task --permission-mode auto <text>` without --write recorded the
+// job as `read-only (auto)`, told Grok through the read-only preamble that
+// nothing could be approved, and could still modify the checkout.
+test("a read-only run refuses an execution-capable mode instead of sending it", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+
+  for (const mode of ["auto", "bypassPermissions", "default"]) {
+    const run = runCompanion(["task", "--json", "--permission-mode", mode, "look", "around"], {
+      env: fake.env,
+      cwd
+    });
+    assert.equal(run.status, 1, run.stdout);
+    const payload = JSON.parse(run.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.jobId, null, "a refused call must not burn a job record");
+    assert.match(payload.failure.guidance, new RegExp(`--permission-mode ${mode}`));
+    assert.match(payload.failure.guidance, /never Bash/);
+    assert.equal(ranGrok(fake), false, "the CLI must not be contacted at all");
+  }
+
+  // `plan` is the reason the escape hatch exists and still goes through.
+  const plan = runCompanion(["task", "--json", "--permission-mode", "plan", "look"], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(JSON.parse(plan.stdout).ok, true, plan.stdout);
+  assert.equal(valueAfter(readRunArgs(fake), "--permission-mode"), "plan");
+});
+
+test("the argv builder drops an execution-capable mode from a read-only run", () => {
+  for (const mode of ["auto", "bypassPermissions", "default"]) {
+    const built = buildGrokArgsDetailed({
+      prompt: "look",
+      readOnly: true,
+      permissionMode: mode,
+      capabilities: CAPABLE
+    });
+    assert.ok(!built.args.includes("--permission-mode"), `${mode}: ${built.args.join(" ")}`);
+    assert.equal(built.permissionMode, "read-only (deny rules)");
+    assert.ok(
+      built.warnings.some((warning) => warning.includes(mode) && /read-only/.test(warning)),
+      `${mode}: ${JSON.stringify(built.warnings)}`
+    );
+  }
+});
+
+// The config key is a default for write runs. Applying it to read-only runs let
+// a mode set once for rescue calls escalate every read-only task in that
+// repository, per run and unprompted.
+test("the permissionMode config default never applies to a read-only run", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+
+  assert.equal(runCompanion(["task", "--json", "seed"], { env: fake.env, cwd }).status, 0);
+  const store = JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout).stateDir;
+  const stateFile = path.join(store, "state.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  state.config.permissionMode = "auto";
+  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+
+  const readOnly = runCompanion(["task", "--json", "look", "around"], { env: fake.env, cwd });
+  assert.equal(JSON.parse(readOnly.stdout).ok, true, readOnly.stdout);
+  const readOnlyArgs = readRunArgs(fake);
+  assert.ok(!readOnlyArgs.includes("--permission-mode"), readOnlyArgs.join(" "));
+  assert.ok(readOnlyArgs.includes("--deny"), readOnlyArgs.join(" "));
+  assert.match(
+    runCompanion(["status", JSON.parse(readOnly.stdout).jobId], { env: fake.env, cwd }).stdout,
+    /Permissions: read-only \(deny rules\)/
+  );
+
+  // The default still does its job where it was meant to.
+  const write = runCompanion(["task", "--json", "--write", "fix", "it"], { env: fake.env, cwd });
+  assert.equal(JSON.parse(write.stdout).ok, true, write.stdout);
+  assert.equal(valueAfter(readRunArgs(fake), "--permission-mode"), "auto");
 });

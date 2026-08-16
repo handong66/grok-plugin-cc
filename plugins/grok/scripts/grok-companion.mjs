@@ -10,7 +10,13 @@ import { fileURLToPath } from "node:url";
 import { tokenize, parseFlags } from "./lib/args.mjs";
 import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
-import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok, validateModel } from "./lib/grokcli.mjs";
+import {
+  DEFAULT_RUN_TIMEOUT_MS,
+  EXECUTION_CAPABLE_MODES,
+  getGrokAvailability,
+  runGrok,
+  validateModel
+} from "./lib/grokcli.mjs";
 import { findNewerInstalledVersion, readPluginVersion } from "./lib/plugin-meta.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
@@ -70,6 +76,11 @@ const REVIEW_RULES =
 const THREAT_MODEL_UNSPECIFIED = "not specified by the caller";
 const SETUP_GUIDANCE =
   "Install the Grok CLI so the `grok` binary is on PATH, then sign in with `grok login`. Run /grok:setup to re-check.";
+// Every spelling of "this run may act". `--yolo` and `--always-approve` are
+// documented as the explicit form of `--write`, so they have to imply it: gating
+// them on `!readOnly` made `task --yolo` a read-only run with no approval flag.
+// (external review X3)
+const WRITE_REQUEST_FLAGS = ["--write", "--yolo", "--always-approve"];
 const STATUS_WAIT_POLL_MS = 2000;
 const STATUS_WAIT_DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -93,7 +104,8 @@ const SUBCOMMAND_USAGE = {
   task: [
     "Usage: grok-companion task [options] <task text>",
     "",
-    "Delegates one headless Grok turn. Read-only unless --write is given.",
+    "Delegates one headless Grok turn. Read-only unless --write, --yolo or",
+    "--always-approve is given.",
     "",
     "Prompt input (pick one; --prompt-file is the supported form for subagents):",
     "  --prompt-file <path>  read the prompt from a file, byte for byte",
@@ -103,12 +115,15 @@ const SUBCOMMAND_USAGE = {
     "Options:",
     "  --json                machine-readable envelope on stdout",
     "  --write               allow edits and commands (--always-approve); default is read-only",
-    "  --read-only           force the read-only default",
-    "  --yolo                explicit spelling of what --write already does",
+    "  --read-only           force the read-only default; wins over --write/--yolo",
+    "  --yolo                explicit spelling of what --write already does (implies it)",
     "  --permission-mode <m> pass a grok permission mode through verbatim (default,",
     "                        acceptEdits, auto, dontAsk, bypassPermissions, plan).",
     "                        On grok 1.0.3, acceptEdits and dontAsk cancel a headless",
     "                        run at its first tool call; `auto` executes tools.",
+    "                        The modes that execute tools (auto, bypassPermissions,",
+    "                        default) are refused on a read-only run, and the",
+    "                        `permissionMode` config default applies to write runs only.",
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
@@ -628,6 +643,41 @@ async function commandTask(tokens) {
     jsonSchema = loaded.schema;
   }
 
+  // Read-only unless the caller explicitly requested a write-capable run.
+  // `--yolo` and `--always-approve` are such a request: the help text, the
+  // CHANGELOG and commands/rescue.md all describe `--yolo` as the explicit
+  // spelling of `--write`, but readOnly used to look at `--write` alone, so
+  // `task --yolo "fix the thing"` sent the read-only deny set and the read-only
+  // preamble, no approval flag, and no warning — a run that could do nothing and
+  // came back as `cancelled_output`. (external review X3)
+  const askedToWrite = WRITE_REQUEST_FLAGS.some((flag) => flags.has(flag));
+  const readOnly = flags.has("--read-only") || !askedToWrite;
+
+  // A read-only run must not carry a mode that lets grok execute tools: the deny
+  // set covers Write/Edit/MultiEdit and never Bash, and `--permission-mode auto`
+  // was measured running a command and writing a file against grok 1.0.3. The
+  // read-only preamble sent with the same run tells Grok that no shell command
+  // can be approved, so such a run lies to the model and to its own job record,
+  // which reports `read-only (auto)`. (external review X2)
+  const namedMode = flags.get("--permission-mode") ?? null;
+  if (readOnly && namedMode && EXECUTION_CAPABLE_MODES.has(namedMode)) {
+    const message =
+      `--permission-mode ${namedMode} lets Grok execute tools, which a read-only run must not do ` +
+      "(the deny rules cover Write, Edit and MultiEdit — never Bash). " +
+      "Add --write for a run that may act, or drop the mode to keep this one read-only.";
+    if (asJson) {
+      printJson({
+        ok: false,
+        jobId: null,
+        failure: { code: "invalid_arguments", retryable: false, guidance: message }
+      });
+    } else {
+      print(message);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
   if (refusedByCooldown({ flags, asJson })) {
     return;
   }
@@ -655,8 +705,13 @@ async function commandTask(tokens) {
   }
 
   const cwd = process.cwd();
-  // Read-only unless the caller explicitly requested a write-capable run.
-  const readOnly = flags.has("--read-only") || !flags.has("--write");
+  if (flags.has("--read-only") && askedToWrite) {
+    // Contradictory, and resolving it in silence is how a caller ends up
+    // believing it got a write run.
+    warnings.push(
+      `--read-only was given alongside ${WRITE_REQUEST_FLAGS.filter((flag) => flags.has(flag)).join(" and ")}; --read-only wins, so this run cannot edit anything or run commands.`
+    );
+  }
 
   // Same resolver the `task-resume-candidate` helper uses, so the thread the
   // user was asked to approve is the thread that actually gets continued.
@@ -705,7 +760,11 @@ async function commandTask(tokens) {
       // SPEC G11: `--always-approve` approves Bash as well, so it is opt-in now
       // rather than the meaning of `--write`.
       alwaysApprove: !readOnly && (flags.has("--yolo") || flags.has("--always-approve")),
-      permissionMode: flags.get("--permission-mode") ?? getConfig(cwd).permissionMode ?? null
+      // The configured default is a default for *write* runs. Applying it to a
+      // read-only run let a mode a user set for their rescue calls escalate
+      // every read-only task in that repository, per run and unprompted.
+      // (external review X2)
+      permissionMode: namedMode ?? (readOnly ? null : (getConfig(cwd).permissionMode ?? null))
     }
   });
 

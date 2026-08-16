@@ -390,6 +390,25 @@ Read first if you are upgrading from 0.1.1:
   job it believed had been evicted. Background jobs, `status --wait`, the Stop
   and SessionStart hooks and orphan reconciliation all write, so more than one
   writer per store is ordinary. (external review X4)
+- `task --yolo` and `task --always-approve` now mean what every document says
+  they mean: a write run. A run was read-only unless `--write` appeared, and the
+  approval flag was gated on the run not being read-only, so `--yolo` on its own
+  produced a run that carried the read-only deny set and the read-only preamble
+  ("no shell command can be approved"), no approval flag and no warning — it
+  could do nothing and came back as `cancelled_output`. `--read-only` still wins
+  when both are given, and now says so in the run's warnings instead of
+  resolving the contradiction silently. (external review X3)
+- A read-only run can no longer carry a permission mode that lets Grok execute
+  tools. `--permission-mode auto` (measured running commands and writing files
+  on grok 1.0.3), `bypassPermissions` and `default` are refused on a read-only
+  `task` before any job record or round trip, and dropped with a warning by the
+  argv builder for any other caller; `plan` and the modes that merely cancel are
+  unaffected. The `permissionMode` config default now applies to write runs
+  only — it used to escalate every read-only task in a repository where someone
+  had set a default for their write runs. The deny rules cover Write, Edit and
+  MultiEdit and have never covered Bash, so a run labelled `read-only (auto)`
+  could modify or delete the checkout through the shell while the read-only
+  preamble told Grok the opposite. (external review X2)
 
 ## 0.1.1 — 2026-07-11
 
