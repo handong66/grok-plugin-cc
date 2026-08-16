@@ -225,16 +225,18 @@ Read first if you are upgrading from 0.1.1:
   cancelled at turn 1, `--always-approve` ran the command and wrote the file,
   `auto` ran the command and wrote the file. So a write run approves tool
   execution, as in 0.1.1, and `--yolo` is the explicit spelling of that rather
-  than an escalation. What is new: `--permission-mode <mode>` passes any grok
-  mode through verbatim (`default`, `acceptEdits`, `auto`, `dontAsk`,
-  `bypassPermissions`, `plan`), including for read-only runs, with a warning
-  when it is one of the two modes measured to cancel headless runs; a
-  `permissionMode` config key sets a default; a CLI that does not declare
-  `--permission-mode` drops the requested mode with a warning rather than
-  running with no approval mechanism; and every job records the rung it used,
-  shown by `/grok:status <id>` as `Permissions:` — previously unknowable after
-  the fact. Read-only runs are unchanged: the edit tools are denied outright.
-  (SPEC G11, B3 review finding F2)
+  than an escalation. What is new: `--permission-mode <mode>` passes a grok mode
+  through verbatim on a **write** run (`default`, `acceptEdits`, `auto`,
+  `dontAsk`, `bypassPermissions`, `plan`), with a warning when it is one of the
+  two modes measured to cancel headless runs; a `permissionMode` config key sets
+  a default for write runs; a CLI that does not declare `--permission-mode`
+  drops the requested mode with a warning rather than running with no approval
+  mechanism; and every job records the rung it used, shown by
+  `/grok:status <id>` as `Permissions:` — previously unknowable after the fact.
+  A read-only run takes neither the flag nor the config default when the mode
+  can execute tools — see "A read-only run can no longer carry a permission mode
+  that lets Grok execute tools" under Fixed. (SPEC G11, B3 review finding F2,
+  external review X2)
 - `task --model` is validated against the model list the availability probe
   already cached: an unknown name fails in milliseconds with
   `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or
