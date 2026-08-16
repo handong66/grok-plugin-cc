@@ -111,3 +111,19 @@ export function splitFinalOutput(text, { structuredOutput = null, extractFromTex
 
   return { finalText, structuredOutput: null, narration: "" };
 }
+
+// The one definition of "this object is a review verdict". The renderer already
+// refused to draw an object without a non-empty `verdict` (it produced
+// `Verdict: NEEDS ATTENTION` over an empty summary and `No material findings.`,
+// indistinguishable from a real clean review); the completion signal in the
+// `--json` envelope has to answer the same way, or a programmatic caller counts
+// an unusable answer as a completed review. (external review X5)
+export function hasReviewVerdict(structuredOutput) {
+  return Boolean(
+    structuredOutput &&
+      typeof structuredOutput === "object" &&
+      !Array.isArray(structuredOutput) &&
+      typeof structuredOutput.verdict === "string" &&
+      structuredOutput.verdict.trim().length > 0
+  );
+}

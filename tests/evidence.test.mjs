@@ -91,3 +91,48 @@ test("status <id> shows warnings and undeclared flags in plain text", () => {
   assert.match(detail.stdout, /read-only enforcement degraded/);
   assert.match(detail.stdout, /Flags the installed CLI does not declare: .*--deny/);
 });
+
+// --- X5: a verdict nobody can read is not a completed review ------------------
+// `expectJson` is only set by `task --expect-json`, so commandReview's schema
+// went unenforced: a CLI that ignores `--json-schema` produced exit 0, ok true,
+// resultComplete true and review null. The renderer was honest ("did not match
+// the expected schema"); the envelope a programmatic caller reads was not.
+test("a review with no structured verdict is not reported as complete", () => {
+  const fake = makeFakeEnv({
+    extra: {
+      GROK_FAKE_TEXT: "I looked at the diff and it seems fine to me.",
+      GROK_FAKE_IGNORE_SCHEMA: "1",
+      GROK_FAKE_NUM_TURNS: "7"
+    }
+  });
+  const cwd = makeTempGitRepo();
+
+  for (const subcommand of ["review", "adversarial-review"]) {
+    const result = runCompanion([subcommand, "--json"], { env: fake.env, cwd });
+    assert.equal(result.status, 0, result.stderr);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.ok, true, "the run itself succeeded; only the verdict is missing");
+    assert.equal(payload.review, null);
+    assert.equal(payload.resultComplete, false, `${subcommand}: ${result.stdout}`);
+    assert.ok(
+      payload.warnings.some((warning) => /no machine-readable verdict/.test(warning)),
+      result.stdout
+    );
+    // Evidence is not the reason: this run reports seven turns.
+    assert.equal(payload.evidence.evidenceLevel, "substantive");
+  }
+});
+
+// An object that is not a verdict must be treated exactly like no object at all
+// — this is the same predicate the renderer uses to refuse drawing one.
+test("a structured object without a verdict does not complete a review either", () => {
+  const fake = makeFakeEnv({
+    mode: "review-json",
+    extra: { GROK_FAKE_NUM_TURNS: "5", GROK_FAKE_REVIEW_VERDICT: "" }
+  });
+  const result = runCompanion(["review", "--json"], { env: fake.env, cwd: makeTempGitRepo() });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.resultComplete, false, result.stdout);
+  assert.ok(payload.warnings.some((warning) => /no machine-readable verdict/.test(warning)));
+});

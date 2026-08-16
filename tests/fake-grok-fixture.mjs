@@ -29,6 +29,8 @@
 //   GROK_FAKE_IGNORE_SCHEMA  answer in prose even when --json-schema asks for a
 //                         verdict object (the real CLI has never been observed
 //                         returning `structuredOutput`)
+//   GROK_FAKE_REVIEW_VERDICT  verdict string in that object (default
+//                         "needs-attention"; "" models a verdict-less object)
 
 import fs from "node:fs";
 import process from "node:process";
@@ -262,7 +264,9 @@ if (args[0] === "models") {
       payload.text = "Reviewed the diff.";
     }
     payload.structuredOutput = {
-      verdict: "needs-attention",
+      // GROK_FAKE_REVIEW_VERDICT="" models the object that comes back shaped
+      // like a review but with nothing to read as a verdict.
+      verdict: process.env.GROK_FAKE_REVIEW_VERDICT ?? "needs-attention",
       summary: "Fake review summary.",
       findings: [
         {

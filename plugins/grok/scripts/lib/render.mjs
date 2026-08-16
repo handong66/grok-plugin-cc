@@ -1,3 +1,5 @@
+import { hasReviewVerdict } from "./output.mjs";
+
 const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
 
 export function fmtDuration(ms) {
@@ -169,14 +171,10 @@ export function renderReviewOutput(job, payload) {
   // An object without a `verdict` is not a review, whatever else it contains.
   // Rendering one anyway produced `Verdict: NEEDS ATTENTION` over an empty
   // summary and `No material findings.` — a view indistinguishable from a real
-  // clean review. The raw-output fallback is the honest answer instead.
-  const hasVerdict =
-    review &&
-    typeof review === "object" &&
-    !Array.isArray(review) &&
-    typeof review.verdict === "string" &&
-    review.verdict.trim().length > 0;
-  if (!hasVerdict) {
+  // clean review. The raw-output fallback is the honest answer instead. The
+  // predicate is shared with the completion signal so the envelope and the view
+  // can never disagree about whether a review happened. (external review X5)
+  if (!hasReviewVerdict(review)) {
     const raw = String(payload.rawOutput ?? "").trim();
     return [
       "Grok returned review output that did not match the expected schema. Raw output below.",

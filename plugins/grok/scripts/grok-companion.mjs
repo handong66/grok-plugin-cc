@@ -19,7 +19,7 @@ import {
 } from "./lib/grokcli.mjs";
 import { findNewerInstalledVersion, readPluginVersion } from "./lib/plugin-meta.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
-import { splitFinalOutput } from "./lib/output.mjs";
+import { hasReviewVerdict, splitFinalOutput } from "./lib/output.mjs";
 import {
   loadHeadlessPreamble,
   loadPromptTemplate,
@@ -472,7 +472,22 @@ async function executeJob({
       "verdict produced with 0 tool calls (1 turn) — treat as opinion, not review; it inspected nothing beyond the prompt"
     );
   }
-  const resultComplete = ok && !evidenceFree;
+  // The same principle one step earlier: a verdict nobody can read is not a
+  // completed review either. `expectJson` is only set by `task --expect-json`,
+  // so a review whose CLI ignored `--json-schema` (or answered with an object
+  // carrying no verdict) used to report `resultComplete: true` with
+  // `review: null` — the renderer said "did not match the expected schema"
+  // while the envelope said the review was complete. The completion signal and
+  // a warning are the whole scope here; turning this into a typed failure with
+  // a nonzero exit is the contract change deferred at SPEC §54. (external
+  // review X5)
+  const verdictMissing = isVerdictKind && !hasReviewVerdict(split.structuredOutput);
+  if (ok && verdictMissing) {
+    allWarnings.push(
+      "no machine-readable verdict in the answer — grok did not return an object matching schemas/review-output.schema.json, so this is prose to read, not a review result to act on"
+    );
+  }
+  const resultComplete = ok && !evidenceFree && !verdictMissing;
 
   const payload = {
     kind,

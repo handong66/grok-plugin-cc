@@ -409,6 +409,17 @@ Read first if you are upgrading from 0.1.1:
   MultiEdit and have never covered Bash, so a run labelled `read-only (auto)`
   could modify or delete the checkout through the shell while the read-only
   preamble told Grok the opposite. (external review X2)
+- A review that comes back without a machine-readable verdict no longer reports
+  `resultComplete: true`. `--expect-json` was the only thing that set the
+  structured-output requirement, and `review` / `adversarial-review` never set
+  it, so a CLI that ignored `--json-schema` produced exit 0, `ok: true`,
+  `resultComplete: true` and `review: null` — the rendered view said the answer
+  did not match the schema while the envelope a programmatic caller reads said
+  the review was complete. Both sides now use one predicate ("an object with a
+  non-empty verdict"), and the run carries a warning saying the answer is prose
+  to read rather than a result to act on. The exit code and `ok` are unchanged:
+  making this a typed failure is a separate contract decision. (external review
+  X5)
 
 ## 0.1.1 — 2026-07-11
 
