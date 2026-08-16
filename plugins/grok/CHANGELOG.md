@@ -14,6 +14,17 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   disables filtering entirely. (SPEC G1-B)
 
 ### Changed
+- The job store is no longer located via `CLAUDE_PLUGIN_DATA`. That name holds
+  whichever plugin exported it last in a shared Bash context, which is how a
+  live Grok job once answered `No job found`. The runtime now uses only its own
+  `GROK_COMPANION_DATA_DIR` (exported by this plugin's SessionStart hook) and
+  otherwise a stable `~/.local/state/grok-plugin-cc/state`; the
+  `os.tmpdir()` fallback is gone. `state.json` records `owner`, and a store
+  belonging to another plugin is refused instead of written into. (SPEC M1)
+- Job ids are namespaced (`grok-task-…`, `grok-review-…`, `grok-adv-…`), and
+  `status` / `result` / `cancel` now answer a missing id with the store they
+  searched, its job count, the most recent ids, and a note when the id lacks the
+  `grok-` prefix. (SPEC M1 / GC2)
 - Grok availability is now a three-state probe (`auth: yes | no | unknown`)
   instead of a boolean. Only a failed probe carrying an unambiguous credential
   marker counts as signed out; timeouts, spawn failures and unrecognised

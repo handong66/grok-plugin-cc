@@ -3,14 +3,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { DATA_DIR_ENV, PLUGIN_DATA_ENV } from "./session-env.mjs";
+import { DATA_DIR_ENV } from "./session-env.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 const STATE_VERSION = 1;
-const FALLBACK_STATE_ROOT_DIR = path.join(os.tmpdir(), "grok-companion");
+// Stable per-user location. Neither CLAUDE_PLUGIN_DATA (which holds whichever
+// plugin exported it last in a shared Bash context) nor os.tmpdir() may decide
+// where a user's job history lives. Resolved lazily so it tracks HOME.
+function fallbackStateRoot() {
+  return path.join(os.homedir(), ".local", "state", "grok-plugin-cc", "state");
+}
 const STATE_FILE_NAME = "state.json";
 const JOBS_DIR_NAME = "jobs";
 const MAX_JOBS = 50;
+export const STATE_OWNER = "grok-plugin-cc";
+export const JOB_ID_NAMESPACE = "grok";
 
 function nowIso() {
   return new Date().toISOString();
@@ -19,6 +26,7 @@ function nowIso() {
 function defaultState() {
   return {
     version: STATE_VERSION,
+    owner: STATE_OWNER,
     config: {
       stopReviewGate: false
     },
@@ -30,10 +38,10 @@ function defaultState() {
 // deliberately takes no cwd: probe results are properties of the installed CLI,
 // not of the checkout the caller happens to be in.
 export function resolveStateRoot() {
-  // Prefer the namespaced dir exported by our SessionStart hook; the shared
-  // CLAUDE_PLUGIN_DATA name may hold another plugin's dir in Bash contexts.
-  const pluginDataDir = process.env[DATA_DIR_ENV] || process.env[PLUGIN_DATA_ENV];
-  return pluginDataDir ? path.join(pluginDataDir, "state") : FALLBACK_STATE_ROOT_DIR;
+  // Only our own namespaced variable (exported by the SessionStart hook) may
+  // move the store; everything else falls back to the stable per-user path.
+  const pluginDataDir = process.env[DATA_DIR_ENV];
+  return pluginDataDir ? path.join(pluginDataDir, "state") : fallbackStateRoot();
 }
 
 export function readCacheFile(name) {
@@ -89,20 +97,32 @@ export function loadState(cwd) {
     return defaultState();
   }
 
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-    return {
-      ...defaultState(),
-      ...parsed,
-      config: {
-        ...defaultState().config,
-        ...(parsed.config ?? {})
-      },
-      jobs: Array.isArray(parsed.jobs) ? parsed.jobs : []
-    };
+    parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   } catch {
     return defaultState();
   }
+
+  // A store written by another plugin must never be read as ours, let alone
+  // pruned by our MAX_JOBS rule. Stores predating the owner field are adopted.
+  if (parsed.owner && parsed.owner !== STATE_OWNER) {
+    throw new Error(
+      `Refusing to use ${stateFile}: it belongs to ${parsed.owner}, not ${STATE_OWNER}. ` +
+        `Unset or fix ${DATA_DIR_ENV} (it currently resolves to ${resolveStateRoot()}).`
+    );
+  }
+
+  return {
+    ...defaultState(),
+    ...parsed,
+    owner: STATE_OWNER,
+    config: {
+      ...defaultState().config,
+      ...(parsed.config ?? {})
+    },
+    jobs: Array.isArray(parsed.jobs) ? parsed.jobs : []
+  };
 }
 
 function pruneJobs(jobs) {
@@ -123,6 +143,7 @@ export function saveState(cwd, state) {
   const nextJobs = pruneJobs(state.jobs ?? []);
   const nextState = {
     version: STATE_VERSION,
+    owner: STATE_OWNER,
     config: {
       ...defaultState().config,
       ...(state.config ?? {})
@@ -149,9 +170,15 @@ export function updateState(cwd, mutate) {
   return saveState(cwd, state);
 }
 
+// Ids carry the runtime namespace so a grok id fed to another companion (or the
+// reverse) is recognisable instead of just "not found".
 export function generateJobId(prefix = "job") {
   const random = Math.random().toString(36).slice(2, 8);
-  return `${prefix}-${Date.now().toString(36)}-${random}`;
+  return `${JOB_ID_NAMESPACE}-${prefix}-${Date.now().toString(36)}-${random}`;
+}
+
+export function isForeignJobId(jobId) {
+  return !String(jobId ?? "").startsWith(`${JOB_ID_NAMESPACE}-`);
 }
 
 export function upsertJob(cwd, jobPatch) {

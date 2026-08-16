@@ -211,6 +211,31 @@ test("the capability probe is cached per CLI version", () => {
   assert.equal(helpProbes(), 1, "`grok --help` must be parsed once per CLI version, not per run");
 });
 
+test("a job id that cannot be found reports where the runtime actually looked", () => {
+  // SPEC M1/G7: `result task-mrun64f7-8a4csf` once answered "No job found" while
+  // the job sat on disk in another plugin's data dir, and nothing in the output
+  // said which store had been searched.
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  assert.equal(runCompanion(["task", "--json", "leave", "a", "trace"], { env: fake.env, cwd }).status, 0);
+
+  const missing = runCompanion(["status", "task-mrun64f7-8a4csf"], { env: fake.env, cwd });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /No job found with id task-mrun64f7-8a4csf/);
+  assert.match(missing.stdout, new RegExp(fake.stateDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(missing.stdout, /1 job/);
+  assert.match(missing.stdout, /grok-task-/, "the recent ids must be listed so the caller can retry");
+  assert.match(missing.stdout, /another plugin/i, "a foreign-looking id must say so");
+});
+
+test("job ids are namespaced to this runtime", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["task", "--json", "hello"], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(JSON.parse(result.stdout).jobId, /^grok-task-/);
+});
+
 test("cancel reports when there is nothing to cancel", () => {
   const fake = makeFakeEnv();
   const result = runCompanion(["cancel"], { env: fake.env, cwd: makeTempGitRepo() });

@@ -26,6 +26,7 @@ import {
   findJob,
   generateJobId,
   getConfig,
+  isForeignJobId,
   listJobs,
   readJobFile,
   resolveJobLogFile,
@@ -397,6 +398,34 @@ function commandSetup(tokens) {
   print(lines.join("\n"));
 }
 
+// A bare "No job found" is what turned the 2026-07-21 incident into a dead end:
+// the job existed, but in a store the caller could not see and was never told
+// about. Always say where we looked and what is actually there.
+function describeMissingJob(cwd, jobId) {
+  const lines = [`No job found with id ${jobId}.`];
+  let jobs = [];
+  let storeError = null;
+  try {
+    jobs = listJobs(cwd);
+  } catch (error) {
+    storeError = error instanceof Error ? error.message : String(error);
+  }
+  lines.push(`Searched: ${resolveStateDir(cwd)} (${jobs.length} job${jobs.length === 1 ? "" : "s"}).`);
+  if (storeError) {
+    lines.push(storeError);
+  }
+  const recent = jobs.slice(0, 3).map((job) => job.id);
+  if (recent.length > 0) {
+    lines.push(`Most recent ids: ${recent.join(", ")}.`);
+  }
+  if (isForeignJobId(jobId)) {
+    lines.push(
+      "Ids without the `grok-` prefix are either pre-0.2.0 Grok jobs or belong to another plugin (opencode/codex); check that companion instead."
+    );
+  }
+  return lines.join("\n");
+}
+
 function pickJob(cwd, jobId, predicate) {
   if (jobId) {
     return findJob(cwd, jobId);
@@ -431,7 +460,7 @@ async function commandStatus(tokens) {
   if (jobId) {
     let job = findJob(cwd, jobId);
     if (!job) {
-      print(`No job found with id ${jobId}.`);
+      print(describeMissingJob(cwd, jobId));
       process.exitCode = 1;
       return;
     }
@@ -473,7 +502,7 @@ function commandResult(tokens) {
   if (!job) {
     print(
       rest[0]
-        ? `No job found with id ${rest[0]}.`
+        ? describeMissingJob(cwd, rest[0])
         : "No finished Grok job found for this repository. Check /grok:status for running jobs."
     );
     process.exitCode = 1;
@@ -506,7 +535,7 @@ function commandCancel(tokens) {
   );
 
   if (!job) {
-    print(rest[0] ? `No job found with id ${rest[0]}.` : "No running Grok job to cancel.");
+    print(rest[0] ? describeMissingJob(cwd, rest[0]) : "No running Grok job to cancel.");
     process.exitCode = rest[0] ? 1 : 0;
     return;
   }

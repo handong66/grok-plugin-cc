@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 
 import { makeTempDir } from "./helpers.mjs";
@@ -8,8 +10,18 @@ import { makeTempDir } from "./helpers.mjs";
 // shell, which would otherwise take precedence.
 process.env.GROK_COMPANION_DATA_DIR = makeTempDir("grok-state-test");
 process.env.CLAUDE_PLUGIN_DATA = makeTempDir("grok-foreign-state-test");
-const { upsertJob, findJob, listJobs, setConfig, getConfig, resolveStateDir, generateJobId } =
-  await import("../plugins/grok/scripts/lib/state.mjs");
+const {
+  upsertJob,
+  findJob,
+  listJobs,
+  setConfig,
+  getConfig,
+  resolveStateDir,
+  resolveStateFile,
+  resolveStateRoot,
+  generateJobId,
+  STATE_OWNER
+} = await import("../plugins/grok/scripts/lib/state.mjs");
 
 const cwd = makeTempDir("grok-state-workspace");
 
@@ -44,9 +56,60 @@ test("config round-trips", () => {
   setConfig(cwd, "stopReviewGate", false);
 });
 
-test("generateJobId produces unique ids for a prefix", () => {
+test("generateJobId produces unique, runtime-namespaced ids", () => {
   const first = generateJobId("task");
   const second = generateJobId("task");
   assert.notEqual(first, second);
-  assert.match(first, /-/);
+  // SPEC M1: a bare `task-…` id cannot be told apart from an opencode/codex one.
+  assert.match(first, /^grok-task-/);
+});
+
+test("state.json records its owner", () => {
+  const owned = JSON.parse(fs.readFileSync(resolveStateFile(cwd), "utf8"));
+  assert.equal(owned.owner, STATE_OWNER);
+  assert.equal(STATE_OWNER, "grok-plugin-cc");
+});
+
+// SPEC M1: the 2026-07-21 "No job found" dead end was CLAUDE_PLUGIN_DATA holding
+// the Codex plugin's directory in a Bash context, not the tmpdir fallback.
+test("a foreign CLAUDE_PLUGIN_DATA can no longer decide where state lives", () => {
+  const home = makeTempDir("grok-home");
+  const foreign = makeTempDir("grok-foreign-plugin-data");
+  const saved = {
+    data: process.env.GROK_COMPANION_DATA_DIR,
+    plugin: process.env.CLAUDE_PLUGIN_DATA,
+    home: process.env.HOME
+  };
+  delete process.env.GROK_COMPANION_DATA_DIR;
+  process.env.CLAUDE_PLUGIN_DATA = foreign;
+  process.env.HOME = home;
+  try {
+    const root = resolveStateRoot();
+    assert.ok(!root.startsWith(foreign), `state root must ignore CLAUDE_PLUGIN_DATA, got ${root}`);
+    assert.equal(root, path.join(home, ".local", "state", "grok-plugin-cc", "state"));
+    assert.ok(resolveStateDir(cwd).startsWith(root));
+  } finally {
+    process.env.GROK_COMPANION_DATA_DIR = saved.data;
+    process.env.CLAUDE_PLUGIN_DATA = saved.plugin;
+    process.env.HOME = saved.home;
+  }
+});
+
+test("a store owned by another plugin is refused instead of written into", () => {
+  const foreignRoot = makeTempDir("grok-foreign-store");
+  const saved = process.env.GROK_COMPANION_DATA_DIR;
+  process.env.GROK_COMPANION_DATA_DIR = foreignRoot;
+  try {
+    const stateFile = resolveStateFile(cwd);
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({ version: 1, owner: "opencode-plugin-cc", jobs: [], config: {} }),
+      "utf8"
+    );
+    assert.throws(() => listJobs(cwd), /opencode-plugin-cc/);
+    assert.throws(() => upsertJob(cwd, { id: "grok-task-x" }), /opencode-plugin-cc/);
+  } finally {
+    process.env.GROK_COMPANION_DATA_DIR = saved;
+  }
 });
