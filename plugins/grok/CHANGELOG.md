@@ -43,9 +43,11 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   no object (new code `structured_output_missing`), and `result <id> --raw`
   prints Grok's output with no rendering and no footer. (SPEC GC1)
 - `--state-dir <path>` (and `GROK_COMPANION_STATE_DIR`) pin the runtime to one
-  exact job store, in front of any subcommand. This is the escape hatch the
-  2026-07-21 `No job found` dead end needed: the job was on disk, in a store the
-  caller could not address. (SPEC G7)
+  exact job store. This is the escape hatch the 2026-07-21 `No job found` dead
+  end needed: the job was on disk, in a store the caller could not address. The
+  flag is read in front of the subcommand or among its leading options and is
+  never looked for inside prompt text, so a prompt that merely mentions
+  `--state-dir` keeps its words and its store. (SPEC G7)
 - Job records carry the `stateDir` they were written to, so the store is
   recoverable from the record itself. (SPEC G7)
 - `num_turns`, `total_cost_usd` and the `modelUsage` keys reported by grok are

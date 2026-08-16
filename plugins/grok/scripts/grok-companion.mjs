@@ -1097,31 +1097,82 @@ function commandHelp() {
       "  transfer [--source <claude-jsonl>]",
       "",
       "Global:",
-      "  --state-dir <path>  read and write this exact job store (also GROK_COMPANION_STATE_DIR)",
+      "  --state-dir <path>  read and write this exact job store (also GROK_COMPANION_STATE_DIR).",
+      "                      Must sit before the subcommand or among its leading",
+      "                      options — never inside prompt text, which is left verbatim.",
       "",
       "Run `<subcommand> --help` for the full option list of any subcommand."
     ].join("\n")
   );
 }
 
+// Every `--flag <value>` pair any subcommand declares. `takeStateDir` needs it
+// to step over a flag's value while walking the leading option run; a flag that
+// is missing here only means `--state-dir` cannot be written behind it.
+const VALUE_FLAGS_ACROSS_SUBCOMMANDS = new Set([
+  "--state-dir",
+  "--model",
+  "--effort",
+  "--prompt-file",
+  "--max-turns",
+  "--json-schema",
+  "--base",
+  "--scope",
+  "--timeout-ms",
+  "--source"
+]);
+
+// Pulls a global `--state-dir <path>` out of the leading option run and stops
+// at the first positional token. Scanning the whole token stream (indexOf) let
+// any prompt that merely mentioned the flag — `task explain the --state-dir
+// flag` — silently lose two words AND write the job into a store the caller
+// cannot address: G2/M4's verbatim-prompt guarantee and the very G7 incident
+// this option exists to close, at once. Prompt text is never options, so it is
+// never scanned. (SPEC G7 item 3, G2/M4)
+function takeStateDir(tokens) {
+  for (let index = 0; index < tokens.length; ) {
+    const token = tokens[index];
+    // `--` ends the option run; anything not starting with `--` is positional.
+    if (token === "--" || !token.startsWith("--")) {
+      break;
+    }
+    if (token === "--state-dir") {
+      const value = tokens[index + 1];
+      if (!value || value.startsWith("--")) {
+        return { error: "--state-dir requires a path." };
+      }
+      const rest = [...tokens];
+      rest.splice(index, 2);
+      return { value, tokens: rest };
+    }
+    index += VALUE_FLAGS_ACROSS_SUBCOMMANDS.has(token) ? 2 : 1;
+  }
+  return { tokens };
+}
+
 async function main() {
-  const [, , subcommand, ...restArgv] = process.argv;
+  // `--state-dir` in front of the subcommand is unambiguous by construction:
+  // no prompt can ever reach this position.
+  const globalPass = takeStateDir(process.argv.slice(2));
+  if (globalPass.error) {
+    print(globalPass.error);
+    process.exitCode = 1;
+    return;
+  }
+  const [subcommand, ...restArgv] = globalPass.tokens;
   // Slash commands forward `$ARGUMENTS` as one string that needs tokenizing;
   // programmatic callers (like the stop gate) pass pre-split argv whose
   // elements — especially multi-line prompts — must stay verbatim.
-  const tokens = restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? "");
-  // Global, so `--state-dir` works in front of any subcommand and never reaches
-  // a subcommand parser as free text. (SPEC G7)
-  const stateDirIndex = tokens.indexOf("--state-dir");
-  if (stateDirIndex !== -1) {
-    const value = tokens[stateDirIndex + 1];
-    if (!value || value.startsWith("--")) {
-      print("--state-dir requires a path.");
-      process.exitCode = 1;
-      return;
-    }
-    process.env[STATE_DIR_ENV] = value;
-    tokens.splice(stateDirIndex, 2);
+  const subcommandPass = takeStateDir(restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? ""));
+  if (subcommandPass.error) {
+    print(subcommandPass.error);
+    process.exitCode = 1;
+    return;
+  }
+  const tokens = subcommandPass.tokens;
+  const stateDir = subcommandPass.value ?? globalPass.value;
+  if (stateDir) {
+    process.env[STATE_DIR_ENV] = stateDir;
   }
 
   switch (subcommand) {

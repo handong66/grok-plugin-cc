@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { makeFakeEnv, makeTempDir, makeTempGitRepo, runCompanion } from "./helpers.mjs";
+import { makeFakeEnv, makeTempDir, makeTempGitRepo, runCompanion, sentPrompt } from "./helpers.mjs";
 
 // SPEC G7: the job store location has to be visible and overridable, and a job
 // has to be identifiable from its preview. The 2026-07-21 dead end was a caller
@@ -65,6 +65,64 @@ test("--state-dir pins the store and status finds the job there", () => {
 
   // …and with it, the job is found again.
   const pinnedStatus = runCompanion(["status", "--json", "--all", "--state-dir", pinned], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(JSON.parse(pinnedStatus.stdout).jobs[0].id, jobId);
+});
+
+// B2 review finding F1: `--state-dir` used to be matched anywhere in the token
+// stream, so a prompt that merely named the flag lost two words and wrote its
+// job into `<cwd>/<next word>` — the caller then searched the normal store and
+// found nothing, which is the 2026-07-21 dead end G7 exists to close.
+test("a prompt that mentions --state-dir keeps its words and its store", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "explained" } });
+  const cwd = makeTempGitRepo();
+
+  const run = runCompanion(["task", "--json", "explain", "the", "--state-dir", "flag"], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(sentPrompt(fake), "explain the --state-dir flag");
+
+  // The job is in the store the caller would look in, not in `<cwd>/flag`.
+  const { jobId } = JSON.parse(run.stdout);
+  const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  assert.deepEqual(
+    JSON.parse(status.stdout).jobs.map((job) => job.id),
+    [jobId]
+  );
+  assert.equal(fs.existsSync(path.join(cwd, "flag")), false, "no store may be created from prompt text");
+});
+
+test("--state-dir still works among the leading options, even behind a value flag", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-pinned-after-value-flag");
+
+  const run = runCompanion(
+    ["task", "--json", "--model", "grok-4.6", "--state-dir", pinned, "pin", "me"],
+    { env: fake.env, cwd }
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(sentPrompt(fake), "pin me");
+  assert.ok(fs.existsSync(path.join(pinned, "state.json")));
+});
+
+test("--state-dir in front of the subcommand pins the store", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-global-store");
+
+  const run = runCompanion(["--state-dir", pinned, "task", "--json", "ahead", "of", "task"], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(sentPrompt(fake), "ahead of task");
+  const { jobId } = JSON.parse(run.stdout);
+  const pinnedStatus = runCompanion(["--state-dir", pinned, "status", "--json", "--all"], {
     env: fake.env,
     cwd
   });
