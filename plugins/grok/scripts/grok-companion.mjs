@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { tokenize, parseFlags } from "./lib/args.mjs";
+import { classifyFailure } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
 import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
@@ -214,9 +215,23 @@ async function executeJob({
   const grokError = parsed.type === "error" ? (parsed.message ?? "unknown grok error") : null;
   const ok =
     outcome.exitCode === 0 && typeof parsed.text === "string" && !outcome.spawnError && !grokError;
+  // A typed code with a next step, computed from the process-level evidence
+  // only (never from Grok's own answer text). (SPEC G5)
+  const failure = ok
+    ? null
+    : classifyFailure({
+        exitCode: outcome.exitCode,
+        spawnError: outcome.spawnError,
+        stderrTail: outcome.stderrTail,
+        parsedError: grokError,
+        durationMs: outcome.durationMs,
+        stopReason: parsed.stopReason ?? null,
+        emptyOutput: typeof parsed.text === "string" && parsed.text.trim().length === 0
+      });
   const payload = {
     kind,
     warnings: allWarnings,
+    failure,
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
     structuredOutput: parsed.structuredOutput ?? null,
@@ -243,6 +258,8 @@ async function executeJob({
     grokFlags: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
     warnings: allWarnings,
+    failureCode: failure?.code ?? null,
+    retryable: failure ? failure.retryable : null,
     durationMs: outcome.durationMs,
     endedAt: new Date().toISOString(),
     summary: wasCancelled
@@ -251,7 +268,11 @@ async function executeJob({
         ? payload.structuredOutput?.verdict
           ? firstLine(`${payload.structuredOutput.verdict}: ${payload.structuredOutput.summary ?? ""}`, 120)
           : firstLine(payload.rawOutput, 120)
-        : `failed (exit ${outcome.exitCode ?? "?"})`
+        : // A bare "failed (exit 1)" is what made an exhausted balance, a wrong
+          // flag and a dead worker look identical in /grok:status. (SPEC G5)
+          `failed: ${failure?.code ?? "worker_error"} (exit ${outcome.exitCode ?? "?"}${
+            failure?.retryable ? ", retryable" : ""
+          })`
   };
 
   const fullJob = { ...findJob(cwd, jobId), ...job };
@@ -374,6 +395,7 @@ async function commandTask(tokens) {
       grokSessionId: payload.grokSessionId,
       exitCode: payload.exitCode,
       warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined,
+      failure: payload.failure ?? undefined,
       errorMessage: payload.errorMessage ?? undefined,
       stderrTail: ok ? undefined : payload.stderrTail
     });
@@ -458,7 +480,8 @@ async function commandReview(tokens, { adversarial }) {
       ok,
       review: payload.structuredOutput,
       rawOutput: payload.rawOutput,
-      warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined
+      warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined,
+      failure: payload.failure ?? undefined
     });
   } else {
     for (const warning of emittedWarnings) {

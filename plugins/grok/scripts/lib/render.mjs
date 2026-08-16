@@ -33,7 +33,18 @@ export function renderTaskOutput(job, payload) {
 }
 
 export function renderTaskFailure(job, payload) {
-  const lines = [`Grok ${job.kind} run failed (exit code ${payload.exitCode ?? "unknown"}).`];
+  const lines = [];
+  // The code and the next step come first: the rescue subagent forwards this
+  // stdout verbatim and is forbidden from adding analysis, so anything below a
+  // wall of stderr may never be read. (SPEC G5)
+  if (payload.failure?.code) {
+    lines.push(`Failure: ${payload.failure.code} (retryable: ${payload.failure.retryable ? "yes" : "no"})`);
+    if (payload.failure.guidance) {
+      lines.push(`Next: ${payload.failure.guidance}`);
+    }
+    lines.push("");
+  }
+  lines.push(`Grok ${job.kind} run failed (exit code ${payload.exitCode ?? "unknown"}).`);
   if (payload.errorMessage) {
     lines.push(`Grok reported: ${payload.errorMessage}`);
   }

@@ -167,6 +167,16 @@ if (args[0] === "models") {
   if (mode === "fail") {
     fail("fake grok exploded: no such model", 1);
   }
+  if (mode === "quota") {
+    // Verbatim shape of task-mrp8rqpe-qfco5a (2026-07-17T17:58:44).
+    fail(
+      'Internal error: {"message": "API error (status 402 Payment Required): Grok Build usage balance exhausted. Please add credits.", "http_status": 402}',
+      1
+    );
+  }
+  if (mode === "usage-error") {
+    fail("error: a value is required for '--single <PROMPT>' but none was supplied", 2);
+  }
   if (mode === "silent") {
     process.exit(0);
   }

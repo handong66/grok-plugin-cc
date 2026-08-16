@@ -5,6 +5,17 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- Failures are classified into typed codes with a retryability flag and a next
+  step (`scripts/lib/classify.mjs`): `quota_exhausted`, `auth_required`,
+  `rate_limited`, `unsupported_cli_flag`, `max_turns_reached`,
+  `cancelled_output`, `empty_output`, `timeout`, `network_error`,
+  `worker_error`. The code, `retryable` and the guidance are stored on the job
+  and on the payload, printed above the stderr block by `renderTaskFailure`,
+  used instead of `failed (exit N)` in the job list, and emitted as `failure`
+  in `task --json` / `review --json`. A 402 balance exhaustion is never
+  retryable, and running out of credits is quota rather than an auth problem.
+  Classification reads only process-level evidence (spawn error, stderr tail,
+  grok's error payload, stop reason) — never Grok's own answer text. (SPEC G5)
 - `task` accepts two verbatim prompt input modes, `--prompt-file <path>` and
   `--prompt-stdin`, neither of which passes through the argument tokenizer. The
   `grok-cli-runtime` skill and the rescue subagent now document the
