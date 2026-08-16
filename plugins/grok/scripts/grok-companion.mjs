@@ -292,6 +292,23 @@ async function executeJob({
   const modelUsage =
     parsed.modelUsage && typeof parsed.modelUsage === "object" ? parsed.modelUsage : null;
   const modelsUsed = modelUsage ? Object.keys(modelUsage) : [];
+
+  // SPEC X2 ("zero-evidence GO"): 30 of 64 succeeded review-style runs on the
+  // sibling runtime never opened a file, while the orchestrator recorded their
+  // verdicts alongside real NO_GOs. `--output-format json` reports no tool-call
+  // events, so `num_turns` is the available proxy: a single assistant turn
+  // means no tool round trip happened at all. Named as a proxy on purpose —
+  // `toolCallCount` stays null until this runtime reads a streaming format.
+  const evidenceLevel = numTurns == null ? "unknown" : numTurns <= 1 ? "none" : numTurns <= 2 ? "thin" : "substantive";
+  const isVerdictKind = kind === "review" || kind === "adversarial-review";
+  const evidenceFree = ok && isVerdictKind && evidenceLevel === "none";
+  if (evidenceFree) {
+    allWarnings.push(
+      "verdict produced with 0 tool calls (1 turn) — treat as opinion, not review; it inspected nothing beyond the prompt"
+    );
+  }
+  const resultComplete = ok && !evidenceFree;
+
   const payload = {
     kind,
     warnings: allWarnings,
@@ -299,6 +316,8 @@ async function executeJob({
     numTurns,
     costUsd,
     modelUsage,
+    resultComplete,
+    evidence: { turnsUsed: numTurns, toolCallCount: null, evidenceLevel },
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
     finalText: split.finalText,
@@ -333,6 +352,8 @@ async function executeJob({
     numTurns,
     costUsd,
     modelsUsed,
+    resultComplete,
+    evidenceLevel,
     durationMs: outcome.durationMs,
     endedAt: new Date().toISOString(),
     summary: wasCancelled
@@ -485,6 +506,7 @@ async function commandTask(tokens) {
     printJson({
       ok,
       jobId,
+      resultComplete: payload.resultComplete,
       // The answer, the machine-readable part of it, and the prose around that
       // part — the caller no longer has to grep stdout for a JSON object.
       finalText: payload.finalText,
@@ -578,9 +600,12 @@ async function commandReview(tokens, { adversarial }) {
   if (asJson) {
     printJson({
       ok,
+      // SPEC X2: a verdict reached without inspecting anything is not a review.
+      resultComplete: payload.resultComplete,
+      evidence: payload.evidence,
       review: payload.structuredOutput,
       rawOutput: payload.rawOutput,
-      warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined,
+      warnings: emittedWarnings,
       failure: payload.failure ?? undefined
     });
   } else {

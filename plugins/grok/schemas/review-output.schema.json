@@ -6,7 +6,8 @@
     "verdict",
     "summary",
     "findings",
-    "next_steps"
+    "next_steps",
+    "evidence_checked"
   ],
   "properties": {
     "verdict": {
@@ -78,6 +79,14 @@
     },
     "next_steps": {
       "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "evidence_checked": {
+      "type": "array",
+      "description": "What the reviewer actually opened, ran or inspected during this run, e.g. \"read src/app.mjs:1-80\" or \"ran npm test\". Required in substance for an approve verdict: a verdict reached without inspecting anything is an opinion, not a review.",
       "items": {
         "type": "string",
         "minLength": 1

@@ -5,6 +5,16 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 ## Unreleased → 0.2.0
 
 ### Added
+- Review verdicts now carry evidence. `review` / `adversarial-review` report
+  `resultComplete` and an `evidence` object (`turnsUsed`, `evidenceLevel`,
+  `toolCallCount`), and a verdict produced in a single turn — no tool round
+  trip, nothing inspected beyond the prompt — is marked `resultComplete: false`
+  with the warning `verdict produced with 0 tool calls … treat as opinion, not
+  review`. The review schema requires `evidence_checked`, both review prompts
+  demand it, and the renderer prints it (or says an approval came with no
+  evidence list). `toolCallCount` stays null until this runtime reads a
+  streaming output format; `turnsUsed` is the proxy `--output-format json`
+  offers. (SPEC X2)
 - Every run this plugin starts now carries a headless delegation preamble,
   sent as `grok --rules` so the caller's prompt is not modified: ignore
   repository bootstrap instructions that load interactive skills or personas,

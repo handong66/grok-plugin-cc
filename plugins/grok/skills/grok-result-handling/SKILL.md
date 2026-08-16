@@ -13,6 +13,7 @@ When the helper returns Grok output:
 - Preserve evidence boundaries. If Grok marked something as an inference, uncertainty, or follow-up question, keep that distinction.
 - Preserve output sections when the prompt asked for them, such as observed facts, inferences, open questions, touched files, or next steps.
 - If there are no findings, say that explicitly and keep the residual-risk note brief.
+- Report the reviewer's `Evidence checked` list whenever it is present. When the helper says `resultComplete: false` or warns that a verdict was produced with 0 tool calls, present that verdict as an opinion with no signal value: it must not be counted as a vote, as an approval, or as evidence that a concern was checked and dismissed.
 - If Grok made edits, say so explicitly and list the touched files when the helper provides them.
 - Preserve the Grok session ID and the `grok --resume <session-id>` command so the user can continue the thread inside Grok.
 - For `grok:grok-rescue`, do not turn a failed or incomplete Grok run into a Claude-side implementation attempt. Report the failure and stop.

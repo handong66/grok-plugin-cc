@@ -148,6 +148,20 @@ export function renderReviewOutput(job, payload) {
     });
   }
 
+  // SPEC X2: a verdict is only worth as much as what was actually inspected —
+  // 30 of 64 succeeded review-style runs on the sibling runtime opened nothing.
+  const evidence = Array.isArray(review.evidence_checked)
+    ? review.evidence_checked.filter((entry) => typeof entry === "string" && entry.trim())
+    : [];
+  if (evidence.length > 0) {
+    lines.push("", "Evidence checked:");
+    for (const entry of evidence) {
+      lines.push(`- ${entry}`);
+    }
+  } else if (review.verdict === "approve") {
+    lines.push("", "Evidence checked: none reported (no evidence list) — treat this approval as an opinion.");
+  }
+
   const nextSteps = Array.isArray(review.next_steps) ? review.next_steps.filter(Boolean) : [];
   if (nextSteps.length > 0) {
     lines.push("", "Next steps:");

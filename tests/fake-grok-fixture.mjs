@@ -17,6 +17,7 @@
 //   GROK_FAKE_AUTH        yes (default) | no | timeout | weird | crash
 //   GROK_FAKE_TEXT        final answer text for success mode
 //   GROK_FAKE_STOP_REASON  stopReason reported by the headless payload
+//   GROK_FAKE_NUM_TURNS   num_turns reported by the headless payload (default 1)
 //   GROK_FAKE_ARGS_FILE   when set, argv of the headless run is dumped there as JSON
 //   GROK_FAKE_VERSION     version string reported by `grok --version`
 //   GROK_FAKE_HELP_HIDE   comma-separated flags to omit from `grok --help`
@@ -195,7 +196,7 @@ if (args[0] === "models") {
     stopReason:
       process.env.GROK_FAKE_STOP_REASON ?? (mode === "max-turns" ? "max_turns" : "end_turn"),
     sessionId,
-    num_turns: 1,
+    num_turns: Number(process.env.GROK_FAKE_NUM_TURNS ?? 1),
     total_cost_usd: 0.0082,
     modelUsage: { "fake-model-1": { input_tokens: 8, output_tokens: 2 } }
   };

@@ -38,6 +38,12 @@ Every finding must include:
 Order findings from most to least severe.
 </structured_output_contract>
 
+<evidence_contract>
+List in `evidence_checked` exactly what you opened, ran or inspected during this run, one entry per item (e.g. `read src/app.mjs:1-80`, `ran npm test`, `traced callers of resolveStateDir`).
+If you inspected nothing beyond the text of this prompt, say so with the single entry `nothing beyond the provided context` — do not invent inspection you did not perform.
+An `approve` verdict with no real inspection is an opinion, not a review, and will be reported as such.
+</evidence_contract>
+
 <grounding_rules>
 Every finding must be defensible from the provided repository context or tool outputs you inspected during this run.
 Do not invent files, lines, code paths, or runtime behavior you cannot support.
