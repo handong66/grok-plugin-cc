@@ -16,11 +16,12 @@ Project write-up: [han-dong.link/en/work/grok-plugin-cc](https://han-dong.link/e
 - `/grok:rescue`, `/grok:transfer`, `/grok:status`, `/grok:result`, and `/grok:cancel` to delegate work, hand off sessions, and manage background jobs
 - the `grok:grok-rescue` subagent, used proactively when Claude wants a second pass from Grok
 - an optional stop-time review gate that has Grok check Claude's work before a turn ends
+- `/grok:setup --self-test`, which proves the whole path end to end before you depend on it
 
 ## Requirements
 
 - **Grok CLI** installed (the `grok` binary on PATH) and signed in via `grok login` with your grok.com or xAI account. Usage counts against your Grok limits.
-- **Node.js 18.18 or later**
+- **Node.js 20 or later** (the runtime and its test suite are checked on Node 20 and 22)
 
 ## Install
 
@@ -174,15 +175,36 @@ Background job control for this repository:
 
 ```bash
 /grok:status              # list running and recent jobs
-/grok:status task-abc123  # job detail, including recent log activity
+/grok:status grok-task-abc123  # job detail, including recent log activity
 /grok:result              # stored output of the latest finished job
-/grok:result task-abc123
+/grok:result grok-task-abc123
 /grok:cancel              # cancel the latest running job
-/grok:cancel task-abc123
+/grok:cancel grok-task-abc123
 ```
 
 `/grok:result` includes the Grok session ID so you can reopen the run directly in Grok with
 `grok --resume <session-id>`.
+
+### When a run fails
+
+Every failure carries a code, whether it can be retried, and a next step, printed above the raw
+stderr:
+
+```text
+Failure: quota_exhausted (retryable: no)
+Next: Grok has no usable balance left. Top up or switch account before retrying …
+```
+
+The codes are `quota_exhausted`, `auth_required`, `rate_limited`, `unsupported_cli_flag`,
+`unknown_model`, `max_turns_reached`, `cancelled_output`, `empty_output`,
+`structured_output_missing`, `import_not_yet_readable`, `timeout`, `network_error` and
+`worker_error`. `retryable: no` means the same call will fail the same way — a human action is
+needed first. After `quota_exhausted` or `auth_required` the next `task` or `review` is refused for
+15 minutes with that same message instead of being spent; `/grok:setup` or `--ignore-cooldown`
+lifts the hold.
+
+A job is only `completed` when Grok actually finished and said something: an empty answer or a
+turn-limited run is a failure with its own code, not a silent success.
 
 ### `/grok:setup`
 
@@ -215,8 +237,8 @@ it.
 
 ## Grok Integration
 
-The plugin wraps your local Grok CLI in headless mode (`grok -p ... --output-format json`), so it
-uses:
+The plugin wraps your local Grok CLI in headless mode (`grok --prompt-file <file> --output-format
+json`, so multi-line and quoted prompts arrive byte for byte), so it uses:
 
 - the same Grok install and login state you use directly
 - the same repository checkout and machine-local environment
@@ -224,8 +246,14 @@ uses:
   instructions)
 
 Delegated tasks and reviews record their Grok session IDs; any run can be reopened inside Grok
-with `grok --resume <session-id>`. Job state lives in Claude Code's per-plugin data directory and
-is scoped per repository.
+with `grok --resume <session-id>`.
+
+Job state lives in `~/.local/state/grok-plugin-cc/state`, scoped per repository, and never inside
+your checkout. It used to be located through `CLAUDE_PLUGIN_DATA`, a name every plugin exports, so
+a live job could become invisible when another plugin's hook ran last. Each store records that it
+belongs to this plugin and is refused if it does not, every job records the store it was written
+to, and `--state-dir <path>` (or `GROK_COMPANION_STATE_DIR`) points the runtime at one exact store
+when you need it.
 
 ## Design notes (vs. the Codex plugin)
 
