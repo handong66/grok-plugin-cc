@@ -143,3 +143,49 @@ test("result --raw prints Grok's output with no rendering and no footer", () => 
   assert.equal(raw.stdout, 'answer body\n{"k":1}\n');
   assert.ok(!raw.stdout.includes("Job:"), "raw output must carry no footer");
 });
+
+// B2 review finding F2: GC1 scopes the answer/JSON separation to `task`. A
+// review verdict may only come from grok's `--json-schema` channel — scraping
+// the prose let any unrelated object become the verdict object, and
+// renderReviewOutput then printed a clean-looking `Verdict: NEEDS ATTENTION /
+// No material findings.` instead of admitting the schema was not honoured.
+test("splitFinalOutput can be told not to scrape the prose", () => {
+  const text = 'I could not review.\n{"note":"unrelated"}';
+  const split = splitFinalOutput(text, { extractFromText: false });
+  assert.equal(split.structuredOutput, null);
+  assert.equal(split.narration, "");
+  assert.equal(split.finalText, text);
+  // grok's own schema output still wins, because that is the asked-for contract.
+  assert.deepEqual(
+    splitFinalOutput(text, { extractFromText: false, structuredOutput: { verdict: "approve" } })
+      .structuredOutput,
+    { verdict: "approve" }
+  );
+});
+
+test("a review whose prose happens to contain JSON is not turned into a verdict", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: 'I could not review.\n{"note":"unrelated"}' } });
+  const cwd = makeTempGitRepo();
+
+  const result = runCompanion(["review", "--json"], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.review, null, "an unrelated object must not be published as the review");
+  assert.match(payload.rawOutput, /I could not review/);
+
+  const plain = runCompanion(["review"], { env: fake.env, cwd });
+  assert.match(plain.stdout, /did not match the expected schema/);
+  assert.doesNotMatch(plain.stdout, /Verdict:/);
+  assert.doesNotMatch(plain.stdout, /No material findings/);
+  assert.match(plain.stdout, /I could not review/, "the raw answer is shown, not an invented verdict");
+});
+
+test("a task keeps the scraped object — GC1 only ever scoped it there", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: 'Here you go.\n{"note":"structured"}' } });
+  const result = runCompanion(["task", "--json", "--write", "go"], {
+    env: fake.env,
+    cwd: makeTempGitRepo()
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).structuredOutput, { note: "structured" });
+});

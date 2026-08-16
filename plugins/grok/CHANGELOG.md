@@ -41,7 +41,10 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   own failure source. `task --json-schema <file|inline>` reuses the review
   path's schema plumbing, `task --expect-json` fails a run whose answer carries
   no object (new code `structured_output_missing`), and `result <id> --raw`
-  prints Grok's output with no rendering and no footer. (SPEC GC1)
+  prints Grok's output with no rendering and no footer. The split applies to
+  `task` only: a review verdict may come from `--json-schema` alone, and an
+  object with no `verdict` key is reported as "did not match the expected
+  schema" rather than rendered as an empty verdict. (SPEC GC1)
 - `--state-dir <path>` (and `GROK_COMPANION_STATE_DIR`) pin the runtime to one
   exact job store. This is the escape hatch the 2026-07-21 `No job found` dead
   end needed: the job was on disk, in a store the caller could not address. The

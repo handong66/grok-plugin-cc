@@ -259,11 +259,17 @@ async function executeJob({
   // string used to pass, so empty answers were recorded as completed with exit
   // 0 and every programmatic caller treated them as success. (SPEC G6)
   const emptyOutput = typeof parsed.text === "string" && parsed.text.trim().length === 0;
+  const isVerdictKind = kind === "review" || kind === "adversarial-review";
   // The answer and the machine-readable part of it are separated here rather
   // than by the caller: 29 of 89 recorded companion calls ended in a hand-built
   // shell filter, and those filters became their own failure source. (SPEC GC1)
+  // GC1 scopes that separation to `task`. A review verdict may only come from
+  // grok's `--json-schema` channel: scraping prose for a review would let any
+  // unrelated object in the answer render as a verdict object with no findings
+  // and an empty summary, which reads exactly like a real "nothing to report".
   const split = splitFinalOutput(parsed.text ?? outcome.stdout ?? "", {
-    structuredOutput: parsed.structuredOutput ?? null
+    structuredOutput: parsed.structuredOutput ?? null,
+    extractFromText: !isVerdictKind
   });
   const structuredOutputMissing = Boolean(expectJson) && !split.structuredOutput;
   const ok =
@@ -304,7 +310,6 @@ async function executeJob({
   // means no tool round trip happened at all. Named as a proxy on purpose —
   // `toolCallCount` stays null until this runtime reads a streaming format.
   const evidenceLevel = numTurns == null ? "unknown" : numTurns <= 1 ? "none" : numTurns <= 2 ? "thin" : "substantive";
-  const isVerdictKind = kind === "review" || kind === "adversarial-review";
   const evidenceFree = ok && isVerdictKind && evidenceLevel === "none";
   if (evidenceFree) {
     allWarnings.push(

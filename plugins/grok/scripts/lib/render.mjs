@@ -106,7 +106,17 @@ export function renderTaskFailure(job, payload) {
 
 export function renderReviewOutput(job, payload) {
   const review = payload.structuredOutput;
-  if (!review || typeof review !== "object") {
+  // An object without a `verdict` is not a review, whatever else it contains.
+  // Rendering one anyway produced `Verdict: NEEDS ATTENTION` over an empty
+  // summary and `No material findings.` — a view indistinguishable from a real
+  // clean review. The raw-output fallback is the honest answer instead.
+  const hasVerdict =
+    review &&
+    typeof review === "object" &&
+    !Array.isArray(review) &&
+    typeof review.verdict === "string" &&
+    review.verdict.trim().length > 0;
+  if (!hasVerdict) {
     const raw = String(payload.rawOutput ?? "").trim();
     return [
       "Grok returned review output that did not match the expected schema. Raw output below.",

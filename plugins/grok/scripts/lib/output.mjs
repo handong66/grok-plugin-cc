@@ -62,7 +62,11 @@ function parseObject(candidate) {
   }
 }
 
-export function splitFinalOutput(text, { structuredOutput = null } = {}) {
+// `extractFromText` gates the prose-scraping half of this function. SPEC GC1
+// scopes the answer/JSON separation to `task`; the review path's verdict may
+// only come from grok's `--json-schema` channel, because an unrelated object
+// scraped out of review prose would be rendered as a real (but empty) verdict.
+export function splitFinalOutput(text, { structuredOutput = null, extractFromText = true } = {}) {
   let finalText = "";
   try {
     finalText = typeof text === "string" ? text : String(text ?? "");
@@ -73,6 +77,10 @@ export function splitFinalOutput(text, { structuredOutput = null } = {}) {
   // grok's own schema output wins: it is the contract the caller asked for.
   if (structuredOutput && typeof structuredOutput === "object") {
     return { finalText, structuredOutput, narration: "" };
+  }
+
+  if (!extractFromText) {
+    return { finalText, structuredOutput: null, narration: "" };
   }
 
   try {

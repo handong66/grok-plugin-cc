@@ -43,6 +43,20 @@ test("renderReviewOutput falls back to raw output when schema parsing failed", (
   assert.match(rendered, /free-form review text/);
 });
 
+// B2 review finding F2: the old guard only checked `typeof === "object"`, so an
+// object with no `verdict` rendered as `Verdict: NEEDS ATTENTION` over an empty
+// summary and `No material findings.` — visually a real, clean review.
+test("renderReviewOutput refuses an object that carries no verdict", () => {
+  const rendered = renderReviewOutput(job, {
+    structuredOutput: { note: "unrelated" },
+    rawOutput: 'I could not review.\n{"note":"unrelated"}'
+  });
+  assert.match(rendered, /did not match the expected schema/);
+  assert.match(rendered, /I could not review/);
+  assert.doesNotMatch(rendered, /Verdict:/);
+  assert.doesNotMatch(rendered, /No material findings/);
+});
+
 test("renderTaskOutput appends the job footer", () => {
   const rendered = renderTaskOutput(job, { rawOutput: "did the thing" });
   assert.match(rendered, /did the thing/);
