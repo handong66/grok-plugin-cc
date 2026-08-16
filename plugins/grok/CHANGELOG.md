@@ -126,6 +126,21 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   review finding F2)
 
 ### Changed
+- The stop-time review gate is fail-open on infrastructure failure. Only an
+  explicit `BLOCK:` verdict produces `decision: "block"`; no output, a non-zero
+  exit, unparsable JSON, an unrecognised first line and a timeout are all
+  `inconclusive`, reported on stderr with the typed failure code from G5, and
+  let the stop through. Four of those five paths used to block the user's turn,
+  and the gate runs the same read-only `task` path that was 100% broken for two
+  days. Two consecutive inconclusive runs disable the gate (`stopReviewGate`
+  set to false) with a note explaining how to re-enable it; any run that
+  reaches a verdict resets that counter, and every config write is isolated so
+  the hook can never throw. The gate's own timeout dropped from 15 minutes —
+  exactly the hook budget in `hooks.json`, so its timeout message could never
+  be delivered — to 5 minutes, with the run given a slightly shorter deadline
+  so it answers with a typed failure instead. The escape-hatch text no longer
+  tells the user to run `/grok:review --wait`, which is a Claude Code side
+  flag. (SPEC G9)
 - `task --resume-last` and the `task-resume-candidate` helper now share one
   resolver (`resolveResumeCandidate`), so the thread the user approved in the
   rescue prompt is the thread that gets continued. The run used to take the

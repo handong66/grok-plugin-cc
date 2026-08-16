@@ -99,6 +99,91 @@ test("a disabled gate never probes and never decides", () => {
   assert.equal(fs.existsSync(probeLog), false, "a disabled gate must not pay for an availability probe");
 });
 
+// SPEC G9: four of the five non-ALLOW paths were infrastructure failures, not
+// verdicts, and every one of them blocked the user's stop.
+
+test("a failed review run is inconclusive, not a block", () => {
+  const fake = makeFakeEnv({ mode: "fail", auth: "yes" });
+  const cwd = makeTempGitRepo();
+  enableGate(fake.env, cwd);
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(decisionOf(result), null, "a broken review must never hold the session open");
+  assert.match(result.stderr, /inconclusive/i);
+  assert.match(result.stderr, /grok:setup --disable-review-gate/, "the escape hatch must be one the user can run");
+  assert.doesNotMatch(result.stderr, /--wait manually/, "`--wait` is a Claude Code flag, not a companion one");
+});
+
+test("an answer that is neither ALLOW nor BLOCK is inconclusive", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "Looks fine to me, I suppose." } });
+  const cwd = makeTempGitRepo();
+  enableGate(fake.env, cwd);
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(decisionOf(result), null, "an unparsable verdict is not a finding");
+  assert.match(result.stderr, /unrecognised_verdict/);
+});
+
+test("an empty review answer is inconclusive", () => {
+  const fake = makeFakeEnv({ mode: "empty" });
+  const cwd = makeTempGitRepo();
+  enableGate(fake.env, cwd);
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(decisionOf(result), null);
+  assert.match(result.stderr, /inconclusive \(empty_output\)/);
+});
+
+test("two inconclusive runs in a row disable the gate and say how to re-enable it", () => {
+  const fake = makeFakeEnv({ mode: "fail" });
+  const cwd = makeTempGitRepo();
+  enableGate(fake.env, cwd);
+
+  const first = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.match(first.stderr, /Inconclusive run 1 of 2/);
+  assert.equal(
+    JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout).stopReviewGate,
+    true,
+    "one bad run is not enough to turn the gate off"
+  );
+
+  const second = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(decisionOf(second), null);
+  assert.match(second.stderr, /disabled after 2 consecutive inconclusive runs/);
+  assert.match(second.stderr, /grok:setup --enable-review-gate/);
+  assert.equal(
+    JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout).stopReviewGate,
+    false,
+    "the breaker must actually flip the config"
+  );
+
+  // And with the gate off the next stop costs nothing at all.
+  const third = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(third.stdout.trim(), "");
+  assert.doesNotMatch(third.stderr, /inconclusive/i);
+});
+
+test("a run that reaches a verdict resets the breaker", () => {
+  const cwd = makeTempGitRepo();
+  const broken = makeFakeEnv({ mode: "fail" });
+  enableGate(broken.env, cwd);
+  runStopGateHook(hookInput(cwd), { env: broken.env, cwd });
+
+  // Same store, a working CLI, one real BLOCK verdict.
+  const working = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "BLOCK: tests were not run" } });
+  const env = { ...working.env, GROK_COMPANION_DATA_DIR: broken.stateDir };
+  assert.equal(decisionOf(runStopGateHook(hookInput(cwd), { env, cwd }))?.decision, "block");
+
+  // The next infrastructure failure is streak 1 again, not 2.
+  const again = runStopGateHook(hookInput(cwd), { env: broken.env, cwd });
+  assert.match(again.stderr, /Inconclusive run 1 of 2/);
+  assert.equal(
+    JSON.parse(runCompanion(["setup", "--json"], { env: broken.env, cwd }).stdout).stopReviewGate,
+    true
+  );
+});
+
 test("an unreadable job store degrades the gate instead of throwing at the user", () => {
   // getConfig/listJobs now throw when the store belongs to another plugin (M1).
   // The hook reaches both before it ever looks at availability, so that throw

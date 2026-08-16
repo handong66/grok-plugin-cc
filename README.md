@@ -180,6 +180,11 @@ When the review gate is enabled, the plugin uses a `Stop` hook to run a targeted
 Claude's previous turn. If that review finds issues, the stop is blocked so Claude can address
 them first.
 
+Only a verdict Grok actually reached can block a stop. If the review itself fails — no output, a
+non-zero exit, an unparsable answer, a timeout — the gate reports the reason on stderr and lets the
+stop through, and after two such runs in a row it disables itself and tells you how to re-enable
+it.
+
 > [!WARNING]
 > The review gate can create a long-running Claude/Grok loop and may drain usage limits quickly.
 > Only enable it when you plan to actively monitor the session.
