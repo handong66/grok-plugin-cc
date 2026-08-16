@@ -1054,6 +1054,9 @@ async function runSelfTestReview() {
     exitCode: outcome.exitCode,
     flagsSent: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
+    // Reported for the same reason as the task leg's: this leg builds its argv
+    // through the same read-only path and can be degraded the same way.
+    warnings: outcome.warnings ?? [],
     failure: ok
       ? null
       : classifyFailure({
@@ -1264,6 +1267,11 @@ async function commandSetup(tokens) {
         lines.push("  stderr:", selfTest.stderrTail.replace(/^/gm, "  "));
       }
     }
+    // A probe can succeed and still not have been the run it stands in for:
+    // a build that does not declare `--deny` sends no tool denial at all, and
+    // reporting a bare `Self-test: PASS` over that warning is how a degraded
+    // read-only guarantee reads as a ready plugin. (external review X10)
+    lines.push(...describeSelfTestWarnings(selfTest));
   }
   const reviewTest = report.selfTestReview;
   if (reviewTest) {
@@ -1288,8 +1296,15 @@ async function commandSetup(tokens) {
         lines.push("  stderr:", reviewTest.stderrTail.replace(/^/gm, "  "));
       }
     }
+    lines.push(...describeSelfTestWarnings(reviewTest));
   }
   print(lines.join("\n"));
+}
+
+// Both legs collect the argv builder's warnings; neither used to show them.
+function describeSelfTestWarnings(leg) {
+  const warnings = Array.isArray(leg?.warnings) ? leg.warnings : [];
+  return warnings.map((warning) => `  Warning: ${String(warning).replace(/\n/g, "\n  ")}`);
 }
 
 // A bare "No job found" is what turned the 2026-07-21 incident into a dead end:

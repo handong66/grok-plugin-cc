@@ -454,6 +454,15 @@ Read first if you are upgrading from 0.1.1:
   resume notices now go to stderr, so the envelope stays parseable.
   (external review X9)
 
+- `setup --self-test` prints the warnings its probes raised instead of dropping
+  them under a `PASS` line. On a grok build that does not declare `--deny` the
+  probe runs with no explicit tool denial at all, records
+  `read-only enforcement degraded` in `selfTest.warnings`, and used to report a
+  bare `Self-test: PASS` — the one line a human reads to decide the plugin is
+  ready. The review leg now reports its warnings too; it builds its argv through
+  the same read-only path. Whether the probe passes is unchanged.
+  (external review X10)
+
 ## 0.1.1 — 2026-07-11
 
 Initial public release (the plugin has never shipped a 0.1.0; `0.1.1` is the

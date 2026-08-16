@@ -79,6 +79,34 @@ test("the rendered report shows both legs", () => {
   assert.match(result.stdout, /Review self-test: PASS .* verdict "needs-attention"/);
 });
 
+// external review X10: the probe raised READ_ONLY_DEGRADED_WARNING, recorded it
+// in `selfTest.warnings`, and reported `Self-test: PASS` — the one line a human
+// reads to decide the plugin is ready. A run that carried no explicit tool
+// denial is not the run the self-test is standing in for.
+test("a degraded read-only probe reports its warning next to the PASS line", () => {
+  // Both spellings must be hidden: `--disallowed-tools` is an accepted alias
+  // for `--deny`, so hiding one still leaves the runtime able to deny tools.
+  const fake = makeFakeEnv({
+    extra: { GROK_FAKE_TEXT: "GROK_OK", GROK_FAKE_HELP_HIDE: "--deny,--disallowed-tools" }
+  });
+  const cwd = makeTempGitRepo();
+
+  const report = JSON.parse(
+    runCompanion(["setup", "--self-test", "--json"], { env: fake.env, cwd }).stdout
+  );
+  assert.equal(report.selfTest.ok, true, "the probe itself still ran");
+  assert.match(report.selfTest.warnings.join("\n"), /read-only enforcement degraded/);
+  assert.ok(Array.isArray(report.selfTestReview.warnings), "both legs report warnings");
+
+  const rendered = runCompanion(["setup", "--self-test"], { env: fake.env, cwd });
+  assert.match(rendered.stdout, /Self-test: PASS/);
+  assert.match(rendered.stdout, /read-only enforcement degraded/);
+  assert.ok(
+    rendered.stdout.indexOf("Self-test: PASS") < rendered.stdout.indexOf("read-only enforcement degraded"),
+    "the warning belongs under the line it qualifies"
+  );
+});
+
 test("setup without --self-test never spends a Grok turn", () => {
   const fake = makeFakeEnv();
   assert.equal(runCompanion(["setup", "--json"], { env: fake.env, cwd: makeTempGitRepo() }).status, 0);
