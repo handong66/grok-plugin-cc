@@ -20,6 +20,12 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- `setup` reports leftover 0.1-era job directories in the repository
+  (`.grok-plugin-cc`, `.grok-plugin-codex`, `.opencode-plugin-cc`,
+  `.opencode-plugin-codex`) as `legacyJobDirs`, says where job state actually
+  lives now, and never deletes them. One such directory has been sitting in a
+  checkout since July, and an ESLint run over another one broke a project's
+  `npm run check`. (SPEC X10)
 - The Stop hook now reports a still-running Grok job as a non-blocking hook
   payload (`systemMessage`) instead of a stderr line the model and the
   transcript never see — 348 recorded Stop records carry an empty hook content

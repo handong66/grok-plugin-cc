@@ -104,3 +104,31 @@ test("the SessionStart hook exports a stable entry point", () => {
   assert.match(exported, /export GROK_COMPANION_BIN='.*scripts\/grok-companion\.mjs'/);
   assert.match(exported, /export GROK_COMPANION_DATA_DIR=/);
 });
+
+// SPEC X10: 0.1-era plugins wrote job state into the user's repository. One
+// such directory has been sitting in a checkout since July, and an ESLint run
+// over another one broke `npm run check`. Report, never delete.
+test("setup reports a leftover 0.1-era job directory and does not touch it", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const legacy = path.join(cwd, ".opencode-plugin-codex");
+  fs.mkdirSync(path.join(legacy, "jobs"), { recursive: true });
+
+  const report = JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout);
+  // macOS resolves the temp dir through /private, so compare the tail.
+  assert.equal(report.legacyJobDirs.length, 1, JSON.stringify(report.legacyJobDirs));
+  assert.ok(report.legacyJobDirs[0].endsWith(path.join(path.basename(cwd), ".opencode-plugin-codex")));
+
+  const rendered = runCompanion(["setup"], { env: fake.env, cwd });
+  assert.match(rendered.stdout, /Leftover 0\.1-era job directory/);
+  assert.match(rendered.stdout, /safe to delete/);
+  assert.equal(fs.existsSync(legacy), true, "the runtime must never delete a directory in the user's repo");
+});
+
+test("a clean repository reports no leftovers", () => {
+  const fake = makeFakeEnv();
+  const report = JSON.parse(
+    runCompanion(["setup", "--json"], { env: fake.env, cwd: makeTempGitRepo() }).stdout
+  );
+  assert.deepEqual(report.legacyJobDirs, []);
+});

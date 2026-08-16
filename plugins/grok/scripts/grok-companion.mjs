@@ -52,6 +52,7 @@ import {
   upsertJob,
   writeJobFile
 } from "./lib/state.mjs";
+import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..");
@@ -912,6 +913,35 @@ async function runSelfTestReview() {
   };
 }
 
+// 0.1-era plugins kept job state inside the user's repository. One such
+// directory has sat in a checkout since July, and an ESLint run over another
+// one broke `npm run check`. The user's own reaction to the first was "should
+// this be in .gitignore?" — so report them, never delete them. (SPEC X10)
+const LEGACY_JOB_DIRS = [
+  ".grok-plugin-cc",
+  ".grok-plugin-codex",
+  ".opencode-plugin-cc",
+  ".opencode-plugin-codex"
+];
+
+function findLegacyJobDirs(cwd) {
+  const roots = [...new Set([cwd, resolveWorkspaceRoot(cwd)])];
+  const found = [];
+  for (const root of roots) {
+    for (const name of LEGACY_JOB_DIRS) {
+      const candidate = path.join(root, name);
+      try {
+        if (fs.statSync(candidate).isDirectory()) {
+          found.push(candidate);
+        }
+      } catch {
+        // Not there; that is the normal case.
+      }
+    }
+  }
+  return found;
+}
+
 async function commandSetup(tokens) {
   const { flags } = parseFlags(tokens, {
     booleanFlags: [
@@ -961,6 +991,7 @@ async function commandSetup(tokens) {
     pluginVersion: PLUGIN_VERSION,
     companionPath: path.join(SCRIPT_DIR, "grok-companion.mjs"),
     stateDir: resolveStateDir(cwd),
+    legacyJobDirs: findLegacyJobDirs(cwd),
     guidance: !availability.available
       ? SETUP_GUIDANCE
       : availability.auth === "no"
@@ -1002,6 +1033,11 @@ async function commandSetup(tokens) {
         : availability.auth === "no"
           ? "Authentication: not signed in. Run `!grok login`."
           : `Authentication: could not tell (${availability.detail ?? "no detail"}). Runs proceed anyway.`
+    );
+  }
+  for (const legacy of report.legacyJobDirs) {
+    lines.push(
+      `Leftover 0.1-era job directory in your repository: ${legacy}. Nothing writes to it any more (job state lives in ${report.stateDir}); it is safe to delete, and worth adding to .gitignore until you do.`
     );
   }
   if (report.clearedFailureHold) {
