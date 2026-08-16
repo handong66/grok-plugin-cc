@@ -295,6 +295,13 @@ test("the permissionMode config default never applies to a read-only run", () =>
   const readOnlyArgs = readRunArgs(fake);
   assert.ok(!readOnlyArgs.includes("--permission-mode"), readOnlyArgs.join(" "));
   assert.ok(readOnlyArgs.includes("--deny"), readOnlyArgs.join(" "));
+  // Never applied rather than applied-then-dropped: a warning here would mean
+  // the default reached the argv builder and only the backstop stopped it.
+  assert.deepEqual(
+    (JSON.parse(readOnly.stdout).warnings ?? []).filter((warning) => /auto/.test(warning)),
+    [],
+    "the config default must not reach a read-only run at all"
+  );
   assert.match(
     runCompanion(["status", JSON.parse(readOnly.stdout).jobId], { env: fake.env, cwd }).stdout,
     /Permissions: read-only \(deny rules\)/
