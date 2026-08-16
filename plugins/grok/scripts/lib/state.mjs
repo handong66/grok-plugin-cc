@@ -26,6 +26,36 @@ function defaultState() {
   };
 }
 
+// Root of every workspace store, plus the machine-wide CLI probe caches. It
+// deliberately takes no cwd: probe results are properties of the installed CLI,
+// not of the checkout the caller happens to be in.
+export function resolveStateRoot() {
+  // Prefer the namespaced dir exported by our SessionStart hook; the shared
+  // CLAUDE_PLUGIN_DATA name may hold another plugin's dir in Bash contexts.
+  const pluginDataDir = process.env[DATA_DIR_ENV] || process.env[PLUGIN_DATA_ENV];
+  return pluginDataDir ? path.join(pluginDataDir, "state") : FALLBACK_STATE_ROOT_DIR;
+}
+
+export function readCacheFile(name) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(resolveStateRoot(), name), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Best effort by design: a probe cache must never be able to fail a run.
+export function writeCacheFile(name, payload) {
+  try {
+    const root = resolveStateRoot();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, name), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveStateDir(cwd) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   let canonicalWorkspaceRoot = workspaceRoot;
@@ -38,11 +68,7 @@ export function resolveStateDir(cwd) {
   const slugSource = path.basename(workspaceRoot) || "workspace";
   const slug = slugSource.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";
   const hash = createHash("sha256").update(canonicalWorkspaceRoot).digest("hex").slice(0, 16);
-  // Prefer the namespaced dir exported by our SessionStart hook; the shared
-  // CLAUDE_PLUGIN_DATA name may hold another plugin's dir in Bash contexts.
-  const pluginDataDir = process.env[DATA_DIR_ENV] || process.env[PLUGIN_DATA_ENV];
-  const stateRoot = pluginDataDir ? path.join(pluginDataDir, "state") : FALLBACK_STATE_ROOT_DIR;
-  return path.join(stateRoot, `${slug}-${hash}`);
+  return path.join(resolveStateRoot(), `${slug}-${hash}`);
 }
 
 export function resolveStateFile(cwd) {

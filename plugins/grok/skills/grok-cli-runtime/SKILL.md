@@ -18,6 +18,7 @@ Execution rules:
 - Use `task` for every rescue request, including diagnosis, planning, research, and explicit fix requests.
 - You may use the `grok-prompting` skill to rewrite the user's request into a tighter Grok prompt before the single `task` call.
 - That prompt drafting is the only Claude-side work allowed. Do not inspect the repo, solve the task yourself, or add independent analysis outside the forwarded prompt text.
+- The runtime resolves transient sign-in ambiguity itself: an inconclusive auth probe runs the task anyway and attaches a warning. Do not add your own "if it reports not signed in, retry once" instruction — a reported sign-in failure now means Grok itself refused, and retrying only burns time.
 - Leave `--effort` unset unless the user explicitly requests a specific effort.
 - Leave model unset by default. Add `--model` only when the user explicitly asks for one.
 - Map `fast` and `composer` to `--model grok-composer-2.5-fast`.

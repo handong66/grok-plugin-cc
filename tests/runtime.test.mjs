@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 
 import {
@@ -110,6 +111,72 @@ test("silent runs (no parsable output) are treated as failures", () => {
   const result = runCompanion(["task", "--json", "--write", "quiet"], { env: fake.env, cwd: makeTempGitRepo() });
   assert.equal(result.status, 1);
   assert.equal(JSON.parse(result.stdout).ok, false);
+});
+
+test("an unambiguous 'not logged in' still aborts before a job is created", () => {
+  const fake = makeFakeEnv({ auth: "no" });
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["task", "--json", "look", "around"], { env: fake.env, cwd });
+  assert.equal(result.status, 1);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.setupRequired, true);
+  assert.match(payload.reason, /grok login/);
+
+  const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  assert.deepEqual(JSON.parse(status.stdout).jobs, [], "a refused run must not leave a job record");
+});
+
+test("an inconclusive auth probe runs anyway and warns", () => {
+  // The 5 recorded false aborts (~35s of subagent wall clock each) were probe
+  // timeouts and unrecognised non-zero exits, not real credential failures.
+  const fake = makeFakeEnv({ auth: "weird", extra: { GROK_FAKE_TEXT: "ran anyway" } });
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["task", "--json", "keep", "going"], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.rawOutput, "ran anyway");
+  assert.match(payload.warnings.join(" "), /auth probe inconclusive/);
+
+  const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  const [job] = JSON.parse(status.stdout).jobs;
+  assert.match(job.warnings.join(" "), /auth probe inconclusive/, "the warning must survive on the job");
+});
+
+test("the availability probe is cached out of the hot path and setup refreshes it", () => {
+  const fake = makeFakeEnv();
+  const probeLog = path.join(fake.binDir, "probe.log");
+  const env = { ...fake.env, GROK_FAKE_PROBE_LOG: probeLog };
+  const cwd = makeTempGitRepo();
+  const probes = () =>
+    fs.existsSync(probeLog)
+      ? fs.readFileSync(probeLog, "utf8").split("\n").filter((line) => line === "models").length
+      : 0;
+
+  assert.equal(runCompanion(["task", "--json", "first"], { env, cwd }).status, 0);
+  assert.equal(probes(), 1, "the first run must probe once");
+  assert.equal(runCompanion(["task", "--json", "second"], { env, cwd }).status, 0);
+  assert.equal(probes(), 1, "a cached probe must keep `grok models` off the hot path");
+
+  // /grok:setup is the explicit re-check surface, so it must bypass the cache.
+  const setup = runCompanion(["setup", "--json"], { env, cwd });
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.equal(probes(), 2);
+  const report = JSON.parse(setup.stdout);
+  assert.equal(report.auth, "yes");
+  assert.deepEqual(report.models, ["fake-model-1", "fake-model-2"]);
+});
+
+test("setup reports an inconclusive probe as inconclusive, not as signed out", () => {
+  const fake = makeFakeEnv({ auth: "weird" });
+  const result = runCompanion(["setup", "--json"], { env: fake.env, cwd: makeTempGitRepo() });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.auth, "unknown");
+  assert.equal(report.authenticated, false);
+  assert.equal(report.ok, true, "an inconclusive probe must not be reported as not-ready");
+  assert.match(report.guidance, /inconclusive/i);
 });
 
 test("cancel reports when there is nothing to cancel", () => {

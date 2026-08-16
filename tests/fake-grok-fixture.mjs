@@ -19,6 +19,8 @@
 //   GROK_FAKE_ARGS_FILE   when set, argv of the headless run is dumped there as JSON
 //   GROK_FAKE_VERSION     version string reported by `grok --version`
 //   GROK_FAKE_HELP_HIDE   comma-separated flags to omit from `grok --help`
+//   GROK_FAKE_PROBE_LOG   when set, one line per `models` / `--help` probe is
+//                         appended there so tests can prove probes are cached
 
 import fs from "node:fs";
 import process from "node:process";
@@ -81,12 +83,19 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
+function logProbe(name) {
+  if (process.env.GROK_FAKE_PROBE_LOG) {
+    fs.appendFileSync(process.env.GROK_FAKE_PROBE_LOG, `${name}\n`);
+  }
+}
+
 if (args[0] === "--version" || args[0] === "-v") {
   process.stdout.write(`${version}\n`);
   process.exit(0);
 }
 
 if (args[0] === "--help" || args[0] === "-h") {
+  logProbe("help");
   const hidden = new Set(
     String(process.env.GROK_FAKE_HELP_HIDE ?? "")
       .split(",")
@@ -106,6 +115,7 @@ if (args[0] === "--help" || args[0] === "-h") {
 }
 
 if (args[0] === "models") {
+  logProbe("models");
   if (authMode === "timeout") {
     // Outlive the availability probe's timeout without ever answering.
     setTimeout(() => process.exit(0), 60_000);

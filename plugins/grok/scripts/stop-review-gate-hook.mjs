@@ -145,7 +145,8 @@ function main() {
   }
 
   const availability = getGrokAvailability();
-  if (!availability.available || !availability.authenticated) {
+  // An inconclusive probe must not silently disable the gate either.
+  if (!availability.available || availability.auth === "no") {
     logNote(`Grok is not set up for the review gate. ${availability.detail ?? ""} Run /grok:setup.`);
     logNote(runningTaskNote);
     return;

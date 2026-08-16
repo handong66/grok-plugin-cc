@@ -57,9 +57,11 @@ function claudeSessionId() {
   return process.env[SESSION_ID_ENV] || null;
 }
 
+// An inconclusive probe is not a refusal: only `available:false` or an
+// unambiguous `auth:'no'` may stop a run before the job record exists.
 function requireGrokReady({ asJson }) {
   const availability = getGrokAvailability();
-  if (availability.available && availability.authenticated) {
+  if (availability.available && availability.auth !== "no") {
     return availability;
   }
   const reason = availability.available
@@ -74,11 +76,26 @@ function requireGrokReady({ asJson }) {
   return null;
 }
 
+function availabilityWarnings(availability) {
+  if (!availability || availability.auth !== "unknown") {
+    return [];
+  }
+  return [`auth probe inconclusive (${availability.detail ?? "no detail"}); ran anyway`];
+}
+
 function loadReviewSchema() {
   return JSON.parse(fs.readFileSync(REVIEW_SCHEMA_PATH, "utf8"));
 }
 
-async function executeJob({ kind, cwd, grokOptions, promptPreview, model = null, effort = null }) {
+async function executeJob({
+  kind,
+  cwd,
+  grokOptions,
+  promptPreview,
+  model = null,
+  effort = null,
+  warnings = []
+}) {
   const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
   const logFile = resolveJobLogFile(cwd, jobId);
 
@@ -92,6 +109,7 @@ async function executeJob({ kind, cwd, grokOptions, promptPreview, model = null,
     effort,
     promptPreview: firstLine(promptPreview, 160),
     logFile,
+    warnings,
     startedAt: new Date().toISOString()
   });
 
@@ -109,6 +127,7 @@ async function executeJob({ kind, cwd, grokOptions, promptPreview, model = null,
     outcome.exitCode === 0 && typeof parsed.text === "string" && !outcome.spawnError && !grokError;
   const payload = {
     kind,
+    warnings,
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
     structuredOutput: parsed.structuredOutput ?? null,
@@ -171,9 +190,11 @@ async function commandTask(tokens) {
     return;
   }
 
-  if (!requireGrokReady({ asJson })) {
+  const availability = requireGrokReady({ asJson });
+  if (!availability) {
     return;
   }
+  const warnings = availabilityWarnings(availability);
 
   const cwd = process.cwd();
   // Read-only unless the caller explicitly requested a write-capable run.
@@ -195,6 +216,7 @@ async function commandTask(tokens) {
     model: flags.get("--model") ?? null,
     effort: flags.get("--effort") ?? null,
     promptPreview: taskText,
+    warnings,
     grokOptions: {
       prompt: taskText,
       model: flags.get("--model") ?? null,
@@ -212,10 +234,14 @@ async function commandTask(tokens) {
       rawOutput: payload.rawOutput,
       grokSessionId: payload.grokSessionId,
       exitCode: payload.exitCode,
+      warnings: warnings.length > 0 ? warnings : undefined,
       errorMessage: payload.errorMessage ?? undefined,
       stderrTail: ok ? undefined : payload.stderrTail
     });
   } else {
+    for (const warning of warnings) {
+      process.stderr.write(`grok-companion: ${warning}\n`);
+    }
     print(payload.rendered);
   }
   if (!ok) {
@@ -234,9 +260,11 @@ async function commandReview(tokens, { adversarial }) {
     return;
   }
   const asJson = flags.has("--json");
-  if (!requireGrokReady({ asJson })) {
+  const availability = requireGrokReady({ asJson });
+  if (!availability) {
     return;
   }
+  const warnings = availabilityWarnings(availability);
 
   const cwd = process.cwd();
   let reviewInput;
@@ -268,6 +296,7 @@ async function commandReview(tokens, { adversarial }) {
   const { ok, payload } = await executeJob({
     kind: adversarial ? "adversarial-review" : "review",
     cwd,
+    warnings,
     promptPreview: adversarial
       ? `adversarial review of ${reviewInput.label}${focus ? `: ${focus}` : ""}`
       : `review of ${reviewInput.label}`,
@@ -281,8 +310,16 @@ async function commandReview(tokens, { adversarial }) {
   });
 
   if (asJson) {
-    printJson({ ok, review: payload.structuredOutput, rawOutput: payload.rawOutput });
+    printJson({
+      ok,
+      review: payload.structuredOutput,
+      rawOutput: payload.rawOutput,
+      warnings: warnings.length > 0 ? warnings : undefined
+    });
   } else {
+    for (const warning of warnings) {
+      process.stderr.write(`grok-companion: ${warning}\n`);
+    }
     print(payload.rendered);
   }
   if (!ok) {
@@ -303,22 +340,28 @@ function commandSetup(tokens) {
     setConfig(cwd, "stopReviewGate", false);
   }
 
-  const availability = getGrokAvailability();
+  // /grok:setup is the explicit re-check surface, so it never reads the cache.
+  const availability = getGrokAvailability({ refresh: true });
   const gateEnabled = Boolean(getConfig(cwd).stopReviewGate);
+  const inconclusive = availability.available && availability.auth === "unknown";
   const report = {
-    ok: availability.available && availability.authenticated,
+    ok: availability.available && availability.auth !== "no",
     grokAvailable: availability.available,
-    authenticated: Boolean(availability.authenticated),
+    auth: availability.auth,
+    authenticated: availability.auth === "yes",
     version: availability.version ?? null,
     defaultModel: availability.defaultModel ?? null,
+    models: availability.models ?? [],
     stopReviewGate: gateEnabled,
     nodeVersion: process.version,
     stateDir: resolveStateDir(cwd),
-    guidance: availability.available
-      ? availability.authenticated
-        ? null
-        : "Run `!grok login` to sign in with your grok.com or xAI account."
-      : SETUP_GUIDANCE
+    guidance: !availability.available
+      ? SETUP_GUIDANCE
+      : availability.auth === "no"
+        ? "Run `!grok login` to sign in with your grok.com or xAI account."
+        : inconclusive
+          ? `Sign-in check was inconclusive (${availability.detail ?? "no detail"}). Runs proceed anyway; if they fail with an auth error, run \`!grok login\`.`
+          : null
   };
 
   if (flags.has("--json")) {
@@ -334,9 +377,11 @@ function commandSetup(tokens) {
   );
   if (availability.available) {
     lines.push(
-      availability.authenticated
+      availability.auth === "yes"
         ? `Authentication: signed in${availability.defaultModel ? ` (default model ${availability.defaultModel})` : ""}`
-        : "Authentication: not signed in. Run `!grok login`."
+        : availability.auth === "no"
+          ? "Authentication: not signed in. Run `!grok login`."
+          : `Authentication: could not tell (${availability.detail ?? "no detail"}). Runs proceed anyway.`
     );
   }
   lines.push(`Node: ${process.version}`);
