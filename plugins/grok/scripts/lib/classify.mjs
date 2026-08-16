@@ -155,6 +155,15 @@ export function classifyFailure({
   };
 }
 
+// Stop reasons that mean the answer is not a finished answer. A blacklist, not
+// a whitelist: requiring `end_turn` would turn every stop reason grok adds in
+// future into a false failure. (SPEC G6)
+export const KNOWN_BAD_STOP_REASONS = new Set(Object.keys(STOP_REASON_CODES));
+
+export function isBadStopReason(stopReason) {
+  return KNOWN_BAD_STOP_REASONS.has(String(stopReason ?? "").toLowerCase());
+}
+
 // Known failure codes, for callers that want to branch on them.
 export const FAILURE_CODES = [
   "quota_exhausted",

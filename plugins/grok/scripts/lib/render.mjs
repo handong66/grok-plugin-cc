@@ -150,6 +150,24 @@ export function renderJobDetail(job, payload, logTail) {
   if (job.model) {
     lines.push(`Model: ${job.model}`);
   }
+  // grok reports these in its headless payload; before SPEC G6 they were parsed
+  // and dropped, so all 41 recorded jobs said `model: null` and no run could be
+  // attributed to a model or a cost after the fact.
+  if (Array.isArray(job.modelsUsed) && job.modelsUsed.length > 0) {
+    lines.push(`Model(s) used: ${job.modelsUsed.join(", ")}`);
+  }
+  if (Number.isFinite(job.numTurns)) {
+    lines.push(`Turns: ${job.numTurns}`);
+  }
+  if (Number.isFinite(job.costUsd)) {
+    lines.push(`Cost: $${job.costUsd}`);
+  }
+  if (job.stopReason) {
+    lines.push(`Stop reason: ${job.stopReason}`);
+  }
+  if (job.failureCode) {
+    lines.push(`Failure: ${job.failureCode} (retryable: ${job.retryable ? "yes" : "no"})`);
+  }
   if (job.grokSessionId) {
     lines.push(`Grok session: ${job.grokSessionId} (grok --resume ${job.grokSessionId})`);
   }

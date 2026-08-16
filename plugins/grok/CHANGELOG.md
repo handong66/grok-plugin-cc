@@ -4,7 +4,26 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 
 ## Unreleased → 0.2.0
 
+### Changed
+- A job is `completed` only when Grok actually finished and said something:
+  exit 0, no spawn error, no error payload, a non-empty final answer, and a
+  stop reason outside the known-bad set (`max_turns`, `cancelled`). Empty
+  answers and turn-limited runs used to be stored as `completed` with exit 0,
+  so the stop gate, the rescue subagent and `/grok:result` all treated "no
+  answer" as success. The check is a blacklist on purpose — requiring
+  `end_turn` would turn any future stop reason into a false failure. The two
+  new negatives classify as `empty_output` and `max_turns_reached`. (SPEC G6,
+  X2)
+
 ### Added
+- `num_turns`, `total_cost_usd` and the `modelUsage` keys reported by grok are
+  persisted on the job (`numTurns`, `costUsd`, `modelsUsed`) and shown by
+  `/grok:status <id>` together with the stop reason and any failure code. All
+  41 recorded jobs had `model: null`; this is the only way to know which model
+  answered and what it cost. (SPEC G6)
+- `task --max-turns <n>` is passed through to `grok --max-turns`. This runtime
+  sets no default: every recorded turn-limit failure came from a caller-supplied
+  limit of 1–4, never from the absence of one. (SPEC G6)
 - Failures are classified into typed codes with a retryability flag and a next
   step (`scripts/lib/classify.mjs`): `quota_exhausted`, `auth_required`,
   `rate_limited`, `unsupported_cli_flag`, `max_turns_reached`,

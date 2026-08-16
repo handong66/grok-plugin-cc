@@ -190,6 +190,7 @@ const OPTIONAL_FLAG_ALIASES = {
   "--resume": ["--resume", "-r"],
   "-m": ["-m", "--model"],
   "--reasoning-effort": ["--reasoning-effort", "--effort"],
+  "--max-turns": ["--max-turns"],
   "--json-schema": ["--json-schema"],
   "--verbatim": ["--verbatim"],
   "--rules": ["--rules"],
@@ -202,6 +203,7 @@ export function buildGrokArgsDetailed({
   promptFile = null,
   model = null,
   effort = null,
+  maxTurns = null,
   resumeSessionId = null,
   readOnly = false,
   alwaysApprove = false,
@@ -263,6 +265,12 @@ export function buildGrokArgsDetailed({
   }
   if (effort && supports("--reasoning-effort")) {
     emit("--reasoning-effort", effort);
+  }
+  // Pass-through only: this runtime sets no turn limit of its own. Every
+  // recorded `max turns reached` failure came from a caller-supplied limit of
+  // 1–4, never from the absence of one. (SPEC G6)
+  if (maxTurns != null && maxTurns !== "" && supports("--max-turns")) {
+    emit("--max-turns", String(maxTurns));
   }
   if (jsonSchema && supports("--json-schema")) {
     emit("--json-schema", JSON.stringify(jsonSchema));

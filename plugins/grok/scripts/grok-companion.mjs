@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { tokenize, parseFlags } from "./lib/args.mjs";
-import { classifyFailure } from "./lib/classify.mjs";
+import { classifyFailure, isBadStopReason } from "./lib/classify.mjs";
 import { collectReviewInput } from "./lib/git.mjs";
 import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
@@ -77,6 +77,7 @@ const SUBCOMMAND_USAGE = {
     "  --read-only           force the read-only default",
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
+    "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
     "  --resume-last         continue the most recent resumable Grok thread for this repository"
   ],
   review: [
@@ -130,6 +131,10 @@ function printJson(payload) {
 
 function claudeSessionId() {
   return process.env[SESSION_ID_ENV] || null;
+}
+
+function finiteOrNull(value) {
+  return Number.isFinite(value) ? value : null;
 }
 
 // An inconclusive probe is not a refusal: only `available:false` or an
@@ -213,8 +218,17 @@ async function executeJob({
   // grok reports usage errors (e.g. an invalid --reasoning-effort) as an
   // {"type":"error"} payload with exit code 0; treat those as failures.
   const grokError = parsed.type === "error" ? (parsed.message ?? "unknown grok error") : null;
+  // "Completed" now means Grok actually finished and said something. An empty
+  // string used to pass, so empty answers were recorded as completed with exit
+  // 0 and every programmatic caller treated them as success. (SPEC G6)
+  const emptyOutput = typeof parsed.text === "string" && parsed.text.trim().length === 0;
   const ok =
-    outcome.exitCode === 0 && typeof parsed.text === "string" && !outcome.spawnError && !grokError;
+    outcome.exitCode === 0 &&
+    !outcome.spawnError &&
+    !grokError &&
+    typeof parsed.text === "string" &&
+    !emptyOutput &&
+    !isBadStopReason(parsed.stopReason);
   // A typed code with a next step, computed from the process-level evidence
   // only (never from Grok's own answer text). (SPEC G5)
   const failure = ok
@@ -226,12 +240,23 @@ async function executeJob({
         parsedError: grokError,
         durationMs: outcome.durationMs,
         stopReason: parsed.stopReason ?? null,
-        emptyOutput: typeof parsed.text === "string" && parsed.text.trim().length === 0
+        emptyOutput
       });
+  // grok reports turns, cost and per-model usage in its headless payload and
+  // this runtime used to throw all three away, which is why all 41 recorded
+  // jobs had `model: null`. (SPEC G6)
+  const numTurns = finiteOrNull(parsed.num_turns ?? parsed.numTurns);
+  const costUsd = finiteOrNull(parsed.total_cost_usd ?? parsed.totalCostUsd);
+  const modelUsage =
+    parsed.modelUsage && typeof parsed.modelUsage === "object" ? parsed.modelUsage : null;
+  const modelsUsed = modelUsage ? Object.keys(modelUsage) : [];
   const payload = {
     kind,
     warnings: allWarnings,
     failure,
+    numTurns,
+    costUsd,
+    modelUsage,
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
     structuredOutput: parsed.structuredOutput ?? null,
@@ -260,6 +285,10 @@ async function executeJob({
     warnings: allWarnings,
     failureCode: failure?.code ?? null,
     retryable: failure ? failure.retryable : null,
+    stopReason: parsed.stopReason ?? null,
+    numTurns,
+    costUsd,
+    modelsUsed,
     durationMs: outcome.durationMs,
     endedAt: new Date().toISOString(),
     summary: wasCancelled
@@ -312,7 +341,7 @@ function readTaskText(flags, rest) {
 
 async function commandTask(tokens) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--model", "--effort", "--prompt-file"],
+    valueFlags: ["--model", "--effort", "--prompt-file", "--max-turns"],
     booleanFlags: [
       "--json",
       "--write",
@@ -380,6 +409,7 @@ async function commandTask(tokens) {
       prompt: taskText,
       model: flags.get("--model") ?? null,
       effort: flags.get("--effort") ?? null,
+      maxTurns: flags.get("--max-turns") ?? null,
       resumeSessionId,
       readOnly,
       alwaysApprove: !readOnly
@@ -393,6 +423,7 @@ async function commandTask(tokens) {
       jobId,
       rawOutput: payload.rawOutput,
       grokSessionId: payload.grokSessionId,
+      stopReason: payload.stopReason,
       exitCode: payload.exitCode,
       warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined,
       failure: payload.failure ?? undefined,
