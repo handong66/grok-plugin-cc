@@ -10,7 +10,14 @@ import { classifyFailure } from "./lib/classify.mjs";
 import { getGrokAvailability } from "./lib/grokcli.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import { SESSION_ID_ENV } from "./lib/session-env.mjs";
-import { getConfig, listJobs, setConfig } from "./lib/state.mjs";
+import {
+  getConfig,
+  listJobs,
+  readStopGateMarker,
+  reconcileOrphanJobs,
+  resolveStateFile,
+  setConfig
+} from "./lib/state.mjs";
 import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 // Five minutes, not the fifteen that exactly matched the hook budget in
@@ -49,6 +56,18 @@ function logNote(message) {
     return;
   }
   process.stderr.write(`${message}\n`);
+}
+
+// The one useful thing this hook did while the gate was off — "job <id> is
+// still running" — went to stderr, which reaches neither the model nor the
+// transcript: 348 recorded Stop records carry an empty hook content field. It
+// is a non-blocking hook payload now, so an unreaped job is visible before the
+// session ends. (SPEC X6)
+function reportRunningJob(message) {
+  if (!message) {
+    return;
+  }
+  emitDecision({ systemMessage: message });
 }
 
 function buildStopReviewPrompt(input = {}) {
@@ -195,20 +214,39 @@ function filterJobsForCurrentSession(jobs, input = {}) {
   return jobs.filter((job) => job.sessionId === sessionId);
 }
 
+// The marker answers in one read what 1,041 recorded invocations answered by
+// parsing the whole store — the gate was never enabled once in 25 workspaces.
+// A store written before the marker existed has none, so the config decides and
+// the marker is healed for next time. (SPEC X6)
+function gateEnabled(cwd) {
+  const marked = readStopGateMarker(cwd);
+  if (marked !== null) {
+    return marked;
+  }
+  const enabled = Boolean(getConfig(cwd).stopReviewGate);
+  setConfig(cwd, "stopReviewGate", enabled);
+  return enabled;
+}
+
 function main() {
   const input = readHookInput();
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const workspaceRoot = resolveWorkspaceRoot(cwd);
-  const config = getConfig(workspaceRoot);
+  // A repository that has never used this plugin has nothing to check and
+  // nothing to report: that is the whole hook, for the price of node starting.
+  if (!fs.existsSync(resolveStateFile(workspaceRoot))) {
+    return;
+  }
 
+  reconcileOrphanJobs(workspaceRoot);
   const jobs = filterJobsForCurrentSession(listJobs(workspaceRoot), input);
   const runningJob = jobs.find((job) => job.status === "queued" || job.status === "running");
   const runningTaskNote = runningJob
     ? `Grok job ${runningJob.id} is still running. Check /grok:status and use /grok:cancel ${runningJob.id} if you want to stop it before ending the session.`
     : null;
 
-  if (!config.stopReviewGate) {
-    logNote(runningTaskNote);
+  if (!gateEnabled(workspaceRoot)) {
+    reportRunningJob(runningTaskNote);
     return;
   }
 
@@ -233,7 +271,7 @@ function main() {
 
   if (review.verdict === "allow") {
     clearInconclusiveRuns(workspaceRoot);
-    logNote(runningTaskNote);
+    reportRunningJob(runningTaskNote);
     return;
   }
 
@@ -252,7 +290,7 @@ function main() {
       `Inconclusive run ${streak} of ${MAX_INCONCLUSIVE_RUNS}; the gate disables itself after ${MAX_INCONCLUSIVE_RUNS}.`
     );
   }
-  logNote(runningTaskNote);
+  reportRunningJob(runningTaskNote);
 }
 
 try {

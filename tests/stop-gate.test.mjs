@@ -184,6 +184,70 @@ test("a run that reaches a verdict resets the breaker", () => {
   );
 });
 
+// SPEC X6: with the gate off the hook's one useful output — "job <id> is still
+// running" — went to stderr, which reaches neither the model nor the
+// transcript: 348 recorded Stop records carry an empty hook content field.
+test("a still-running job is reported as a non-blocking hook payload", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const store = JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout).stateDir;
+  fs.mkdirSync(path.join(store, "jobs"), { recursive: true });
+  fs.writeFileSync(
+    path.join(store, "state.json"),
+    JSON.stringify({
+      version: 1,
+      owner: "grok-plugin-cc",
+      config: { stopReviewGate: false },
+      jobs: [
+        {
+          id: "grok-task-live",
+          kind: "task",
+          status: "running",
+          sessionId: "claude-session-stop-gate",
+          childPid: process.pid,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ]
+    }),
+    "utf8"
+  );
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = decisionOf(result);
+  assert.ok(payload, "the note must reach the model, not just stderr");
+  assert.equal(payload.decision, undefined, "reporting a running job must never block the stop");
+  assert.match(payload.systemMessage, /grok-task-live is still running/);
+  assert.match(payload.systemMessage, /grok:cancel grok-task-live/);
+});
+
+test("a repository that never used the plugin does no work at all", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const probeLog = path.join(fake.binDir, "probe-untouched.log");
+  const result = runStopGateHook(hookInput(cwd), {
+    env: { ...fake.env, GROK_FAKE_PROBE_LOG: probeLog },
+    cwd
+  });
+  assert.equal(result.stdout.trim(), "");
+  assert.equal(result.stderr.trim(), "");
+  assert.equal(fs.existsSync(probeLog), false);
+});
+
+test("a store from before the gate marker keeps its enabled gate", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "BLOCK: tests were not run" } });
+  const cwd = makeTempGitRepo();
+  const store = enableGate(fake.env, cwd).stateDir;
+
+  // Exactly the shape a 0.1.1 store has: config says on, no marker file.
+  fs.rmSync(path.join(store, "gate-enabled"), { force: true });
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(decisionOf(result)?.decision, "block", "the config must win when no marker exists");
+  assert.equal(fs.readFileSync(path.join(store, "gate-enabled"), "utf8").trim(), "1", "and be healed");
+});
+
 test("an unreadable job store degrades the gate instead of throwing at the user", () => {
   // getConfig/listJobs now throw when the store belongs to another plugin (M1).
   // The hook reaches both before it ever looks at availability, so that throw

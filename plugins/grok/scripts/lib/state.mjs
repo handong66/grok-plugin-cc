@@ -196,6 +196,31 @@ function removeFileIfExists(filePath) {
   }
 }
 
+// One-byte marker beside the store so the Stop hook can answer "is the gate
+// on?" with a single existsSync, instead of parsing the whole store. The gate
+// has never been enabled in 25 recorded workspaces, and that path ran 1,041
+// times in two months. (SPEC X6)
+const GATE_MARKER_NAME = "gate-enabled";
+
+// `true` / `false` when the marker is there, `null` when it is not — a store
+// written before the marker existed must fall back to the config rather than
+// silently losing an enabled gate.
+export function readStopGateMarker(cwd) {
+  try {
+    return fs.readFileSync(path.join(resolveStateDir(cwd), GATE_MARKER_NAME), "utf8").trim() === "1";
+  } catch {
+    return null;
+  }
+}
+
+function syncGateMarker(cwd, enabled) {
+  try {
+    fs.writeFileSync(path.join(resolveStateDir(cwd), GATE_MARKER_NAME), enabled ? "1" : "0", "utf8");
+  } catch {
+    // The marker is an optimisation; the config in state.json stays the truth.
+  }
+}
+
 export function saveState(cwd, state) {
   const previousJobs = loadState(cwd).jobs;
   ensureStateDir(cwd);
@@ -231,6 +256,7 @@ export function saveState(cwd, state) {
   }
 
   fs.writeFileSync(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`, "utf8");
+  syncGateMarker(cwd, Boolean(nextState.config.stopReviewGate));
   return nextState;
 }
 

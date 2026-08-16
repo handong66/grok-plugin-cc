@@ -20,6 +20,15 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- The Stop hook now reports a still-running Grok job as a non-blocking hook
+  payload (`systemMessage`) instead of a stderr line the model and the
+  transcript never see — 348 recorded Stop records carry an empty hook content
+  field, so the one signal that could have caught orphaned jobs was thrown into
+  a channel nobody reads. It also stops early: a repository with no job store
+  does nothing at all, and the gate state is answered from a one-byte
+  `gate-enabled` marker beside the store rather than by parsing it (a store
+  written before the marker existed falls back to its config and heals the
+  marker, so an enabled gate cannot be lost). (SPEC X6)
 - A stable entry point. The `SessionStart` hook exports `GROK_COMPANION_BIN`
   (absolute path to this session's `grok-companion.mjs`), and the rescue agent
   and runtime skill now require
