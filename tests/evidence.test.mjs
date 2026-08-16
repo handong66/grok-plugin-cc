@@ -74,3 +74,20 @@ test("an approve verdict with no evidence list says so", () => {
   );
   assert.match(rendered, /no evidence list/i);
 });
+
+// B1 review finding F1 + SPEC X2: these signals used to reach only --json and
+// stderr, so the plain-text detail view showed a degraded or evidence-free run
+// as an ordinary one.
+test("status <id> shows warnings and undeclared flags in plain text", () => {
+  const fake = makeFakeEnv({
+    extra: { GROK_FAKE_HELP_HIDE: "--deny,--disallowed-tools", GROK_FAKE_TEXT: "degraded" }
+  });
+  const cwd = makeTempGitRepo();
+  const run = runCompanion(["task", "--json", "look"], { env: fake.env, cwd });
+  const { jobId } = JSON.parse(run.stdout);
+
+  const detail = runCompanion(["status", jobId], { env: fake.env, cwd });
+  assert.match(detail.stdout, /Warnings:/);
+  assert.match(detail.stdout, /read-only enforcement degraded/);
+  assert.match(detail.stdout, /Flags the installed CLI does not declare: .*--deny/);
+});

@@ -14,19 +14,6 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   NotebookEdit incompatibility immediately instead of the user finding it,
   writing a memo and bypassing the plugin. Plain `setup` still spends no Grok
   turn. (SPEC 补充 1)
-
-### Changed
-- The rescue forwarder is no longer told to return nothing when the call fails.
-  That rule cost 9 of 28 rescue handoffs their answer — several while the job
-  had already completed — and subagents violated it anyway to stay useful. The
-  agent and runtime skill now split the rule along "no independent analysis"
-  (still forbidden: repo inspection, retries, self-authored answers) versus
-  "retrieval of your own job" (allowed and required): return the companion's
-  stdout verbatim, or, when there is none, one
-  `GROK_RESCUE_FAILED: <reason> | job=<id> | log=<path>` line, backed by at most
-  three `status` calls and one `result` call. (SPEC X4)
-
-### Added
 - Review verdicts now carry evidence. `review` / `adversarial-review` report
   `resultComplete` and an `evidence` object (`turnsUsed`, `evidenceLevel`,
   `toolCallCount`), and a verdict produced in a single turn — no tool round
@@ -61,25 +48,6 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   caller could not address. (SPEC G7)
 - Job records carry the `stateDir` they were written to, so the store is
   recoverable from the record itself. (SPEC G7)
-
-### Changed
-- Job previews are built by `describePrompt()`, which skips tag, fence and rule
-  lines and returns real content (the prompting skill mandates XML-tagged
-  prompts, so 9 of 41 recorded jobs previewed as the literal `<task>`). It
-  falls back to the old first-line behaviour and can never throw. (SPEC G7)
-- Pruning past the 50-job cap now reports the evicted ids on stderr instead of
-  deleting payload, prompt and log in silence. (SPEC G7)
-- A job is `completed` only when Grok actually finished and said something:
-  exit 0, no spawn error, no error payload, a non-empty final answer, and a
-  stop reason outside the known-bad set (`max_turns`, `cancelled`). Empty
-  answers and turn-limited runs used to be stored as `completed` with exit 0,
-  so the stop gate, the rescue subagent and `/grok:result` all treated "no
-  answer" as success. The check is a blacklist on purpose — requiring
-  `end_turn` would turn any future stop reason into a false failure. The two
-  new negatives classify as `empty_output` and `max_turns_reached`. (SPEC G6,
-  X2)
-
-### Added
 - `num_turns`, `total_cost_usd` and the `modelUsage` keys reported by grok are
   persisted on the job (`numTurns`, `costUsd`, `modelsUsed`) and shown by
   `/grok:status <id>` together with the stop reason and any failure code. All
@@ -108,17 +76,6 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `--help` was undeclared, so `task --help` became the prompt text and grok
   answered `a value is required for '--single <PROMPT>'` after burning a job
   slot. (SPEC G2)
-
-### Changed
-- The prompt now reaches grok as `--prompt-file <jobsDir>/<jobId>.prompt.md`
-  instead of as an argv element, so multi-line, quoted and XML-tagged prompts
-  arrive byte for byte. On a CLI that does not declare `--prompt-file` the
-  inline form is still used (and the omission is recorded on the job); in that
-  fallback a prompt starting with `-` is passed as `--single=<prompt>` so clap
-  cannot mistake it for a flag. Prompt files are pruned with their job. (SPEC
-  G2 / M4)
-
-### Added
 - CLI capability probe: `grok --help` is parsed once per process and cached per
   `grok --version` string in `<stateRoot>/cli-capabilities.json`. Optional flags
   the installed CLI does not declare are omitted silently instead of failing the
@@ -133,8 +90,50 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   still withholds `--always-approve`, but its read-only guarantee would rest on
   grok's default approval behaviour rather than on a rule we asked for, so the
   caller is told. (SPEC G1-B, review finding F1)
+- Test suite ported from the sibling `opencode-plugin-cc` repository: a root
+  `package.json` with `npm test`, a fake Grok CLI fixture that reproduces the
+  grok 1.0.3 command surface (including its `unsupported tool prefix` rejection),
+  and unit/end-to-end coverage for `args`, `state`, `render`, `grokcli` and the
+  `grok-companion` runtime. (SPEC 补充 1)
+- End-to-end coverage for the stop-time review gate hook itself, driven over
+  stdin the way Claude Code drives it: an inconclusive auth probe runs the
+  review instead of skipping it, a confirmed sign-out disables the gate without
+  blocking the stop, a disabled gate costs no probe, and an unreadable job store
+  degrades instead of surfacing a stack trace or a block. (SPEC 补充 1 / G3,
+  review finding F2)
 
 ### Changed
+- The rescue forwarder is no longer told to return nothing when the call fails.
+  That rule cost 9 of 28 rescue handoffs their answer — several while the job
+  had already completed — and subagents violated it anyway to stay useful. The
+  agent and runtime skill now split the rule along "no independent analysis"
+  (still forbidden: repo inspection, retries, self-authored answers) versus
+  "retrieval of your own job" (allowed and required): return the companion's
+  stdout verbatim, or, when there is none, one
+  `GROK_RESCUE_FAILED: <reason> | job=<id> | log=<path>` line, backed by at most
+  three `status` calls and one `result` call. (SPEC X4)
+- Job previews are built by `describePrompt()`, which skips tag, fence and rule
+  lines and returns real content (the prompting skill mandates XML-tagged
+  prompts, so 9 of 41 recorded jobs previewed as the literal `<task>`). It
+  falls back to the old first-line behaviour and can never throw. (SPEC G7)
+- Pruning past the 50-job cap now reports the evicted ids on stderr instead of
+  deleting payload, prompt and log in silence. (SPEC G7)
+- A job is `completed` only when Grok actually finished and said something:
+  exit 0, no spawn error, no error payload, a non-empty final answer, and a
+  stop reason outside the known-bad set (`max_turns`, `cancelled`). Empty
+  answers and turn-limited runs used to be stored as `completed` with exit 0,
+  so the stop gate, the rescue subagent and `/grok:result` all treated "no
+  answer" as success. The check is a blacklist on purpose — requiring
+  `end_turn` would turn any future stop reason into a false failure. The two
+  new negatives classify as `empty_output` and `max_turns_reached`. (SPEC G6,
+  X2)
+- The prompt now reaches grok as `--prompt-file <jobsDir>/<jobId>.prompt.md`
+  instead of as an argv element, so multi-line, quoted and XML-tagged prompts
+  arrive byte for byte. On a CLI that does not declare `--prompt-file` the
+  inline form is still used (and the omission is recorded on the job); in that
+  fallback a prompt starting with `-` is passed as `--single=<prompt>` so clap
+  cannot mistake it for a flag. Prompt files are pruned with their job. (SPEC
+  G2 / M4)
 - The job store is no longer located via `CLAUDE_PLUGIN_DATA`. That name holds
   whichever plugin exported it last in a shared Bash context, which is how a
   live Grok job once answered `No job found`. The runtime now uses only its own
@@ -162,16 +161,3 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   rule with `unsupported tool prefix`, so the `task` default, `/grok:review`,
   `/grok:adversarial-review` and the stop-time review gate failed instantly on
   every invocation. (SPEC G1-A)
-
-### Added
-- Test suite ported from the sibling `opencode-plugin-cc` repository: a root
-  `package.json` with `npm test`, a fake Grok CLI fixture that reproduces the
-  grok 1.0.3 command surface (including its `unsupported tool prefix` rejection),
-  and unit/end-to-end coverage for `args`, `state`, `render`, `grokcli` and the
-  `grok-companion` runtime. (SPEC 补充 1)
-- End-to-end coverage for the stop-time review gate hook itself, driven over
-  stdin the way Claude Code drives it: an inconclusive auth probe runs the
-  review instead of skipping it, a confirmed sign-out disables the gate without
-  blocking the stop, a disabled gate costs no probe, and an unreadable job store
-  degrades instead of surfacing a stack trace or a block. (SPEC 补充 1 / G3,
-  review finding F2)

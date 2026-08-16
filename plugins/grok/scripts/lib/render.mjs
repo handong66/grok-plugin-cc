@@ -230,6 +230,18 @@ export function renderJobDetail(job, payload, logTail) {
   if (job.promptPreview) {
     lines.push(`Prompt: ${job.promptPreview}`);
   }
+  // Until now these only reached `--json` and stderr, so the plain-text detail
+  // view hid a degraded read-only run or an evidence-free verdict (B1 review
+  // finding F1, SPEC X2).
+  if (Array.isArray(job.warnings) && job.warnings.length > 0) {
+    lines.push("", "Warnings:");
+    for (const warning of job.warnings) {
+      lines.push(`- ${warning}`);
+    }
+  }
+  if (Array.isArray(job.omittedFlags) && job.omittedFlags.length > 0) {
+    lines.push(`Flags the installed CLI does not declare: ${job.omittedFlags.join(", ")}`);
+  }
   if (logTail) {
     lines.push("", "Recent activity:", "```", logTail, "```");
   }
