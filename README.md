@@ -241,8 +241,11 @@ is scoped per repository.
 ## Known limitations
 
 - The first `grok --resume` immediately after an import can occasionally return an empty response
-  while the session syncs; retrying works. (Verified on a real 1.2 MB transcript: after import,
-  the resumed session correctly cited conversation-specific facts.)
+  while the session syncs. `/grok:transfer` now checks: after importing it looks for the session in
+  `grok sessions list` a few times over about three seconds, and if it is still not listed it says
+  so with `Failure: import_not_yet_readable` instead of handing you a session id that answers
+  nothing. Wait a moment and resume — do not re-run the transfer, which would import the transcript
+  twice.
 - `--effort` accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or a model menu
   option id. The Grok CLI validates values locally and instantly; invalid values fail fast and the
   plugin surfaces Grok's own error message without burning quota.

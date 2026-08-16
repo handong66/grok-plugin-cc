@@ -185,6 +185,8 @@ export function isBadStopReason(stopReason) {
 export const FAILURE_CODES = [
   // Raised before any run: `--model` did not match the cached model list.
   "unknown_model",
+  // `transfer` imported the transcript, but Grok does not list the session yet.
+  "import_not_yet_readable",
   "quota_exhausted",
   "auth_required",
   "rate_limited",

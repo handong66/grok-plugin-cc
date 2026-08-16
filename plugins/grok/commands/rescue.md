@@ -11,6 +11,11 @@ The final user-visible response must be Grok's output verbatim.
 Raw user request:
 $ARGUMENTS
 
+If that raw request is empty, do not invent one and do not answer the request yourself:
+
+- Use the most recent user message in this conversation, verbatim, as the request to forward. `/grok:rescue` is regularly invoked with no arguments — the user said something like "work on this together with Grok", which is an intent, not an argument list.
+- If there is no usable previous user message, ask with `AskUserQuestion` exactly once what Grok should investigate or fix, then forward that answer verbatim.
+
 Execution mode:
 
 - If the request includes `--background`, run the `grok:grok-rescue` subagent in the background.
@@ -47,4 +52,4 @@ Operating rules:
 - Leave the model unset unless the user explicitly asks for one. If they ask for `fast` or `composer`, map it to `grok-composer-2.5-fast`.
 - Leave `--resume` and `--fresh` in the forwarded request. The subagent handles that routing when it builds the `task` command.
 - If the helper reports that Grok is missing or unauthenticated, stop and tell the user to run `/grok:setup`.
-- If the user did not supply a request, ask what Grok should investigate or fix.
+- If the user did not supply a request, follow the empty-request rule above: forward the last user message verbatim, and only ask when there is none.

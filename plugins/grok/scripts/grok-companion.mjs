@@ -1384,6 +1384,29 @@ function extractImportedSessionId(stdout) {
   return candidates.at(-1) ?? null;
 }
 
+// Bounded, cheap (`grok sessions list` spends no model turn) and short: three
+// looks over ~3 seconds. Never fails the import itself — it only reports
+// whether the session can be resumed yet. (SPEC GC7)
+const READBACK_DELAYS_MS = [0, 750, 2000];
+
+function readbackImportedSession(sessionId, { delays = READBACK_DELAYS_MS } = {}) {
+  let waitedMs = 0;
+  for (let attempt = 0; attempt < delays.length; attempt += 1) {
+    if (delays[attempt] > 0) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[attempt]);
+      waitedMs += delays[attempt];
+    }
+    const listed = spawnSync("grok", ["sessions", "list", "-n", "50"], {
+      encoding: "utf8",
+      timeout: 15_000
+    });
+    if (String(listed.stdout ?? "").includes(sessionId)) {
+      return { visible: true, attempts: attempt + 1, waitedMs };
+    }
+  }
+  return { visible: false, attempts: delays.length, waitedMs };
+}
+
 function commandTransfer(tokens) {
   const { flags } = parseFlags(tokens, { valueFlags: ["--source"], booleanFlags: [...HELP_FLAGS] });
   if (wantsHelp(flags)) {
@@ -1433,10 +1456,24 @@ function commandTransfer(tokens) {
   const lines = ["Imported this Claude Code session into Grok."];
   if (importedSessionId) {
     lines.push(`Grok session: ${importedSessionId}`);
-    lines.push(`Continue it in Grok with: grok --resume ${importedSessionId}`);
-    lines.push(
-      "Note: the first resume right after an import can occasionally return an empty response while the session syncs; just retry."
-    );
+    // The documented "first resume can come back empty, just retry" was left
+    // for the human to handle. Check instead: a bounded readback with a short
+    // backoff, and a typed failure when the session is still not listed, so a
+    // caller never resumes into an empty answer. (SPEC GC7)
+    const readback = readbackImportedSession(importedSessionId);
+    if (readback.visible) {
+      lines.push(`Continue it in Grok with: grok --resume ${importedSessionId}`);
+      lines.push(`Verified readable after ${fmtDuration(readback.waitedMs)} (${readback.attempts} check(s)).`);
+    } else {
+      lines.push(
+        "",
+        "Failure: import_not_yet_readable (retryable: yes)",
+        `Next: the transcript was imported, but Grok did not list the session within ${fmtDuration(readback.waitedMs)}. Wait a few seconds and continue with \`grok --resume ${importedSessionId}\`. Do not re-run /grok:transfer — that would import the transcript a second time.`
+      );
+      print(lines.join("\n"));
+      process.exitCode = 1;
+      return;
+    }
   } else {
     lines.push("Import output:", String(result.stdout ?? "").trim());
     lines.push("Pick the imported session from `grok sessions list` and continue with `grok --resume <id>`.");

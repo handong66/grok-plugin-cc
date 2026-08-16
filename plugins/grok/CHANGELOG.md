@@ -20,6 +20,20 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- `transfer` verifies its own import. After `grok import` it looks for the new
+  session in `grok sessions list` up to three times over about three seconds
+  (no model turn is spent) and reports `Failure: import_not_yet_readable
+  (retryable: yes)` with exit 1 when it is still not listed, instead of handing
+  back a session id that answers nothing — the README documented the empty
+  first resume and left the retry to the human. The guidance says explicitly
+  not to re-run the transfer, which would import the transcript twice.
+  (SPEC GC7)
+- `/grok:rescue` invoked with no arguments now forwards the most recent user
+  message verbatim, and only asks (once, via `AskUserQuestion`) when there is
+  none. Two recorded invocations rendered an empty "Raw user request:", after
+  which Claude rebuilt the request itself and eventually bypassed the plugin —
+  "work on this together with Grok" is an intent, not an argument list.
+  (SPEC GC6)
 - **Contract change:** `--write` no longer means `--always-approve`. A
   write-capable run now uses `--permission-mode acceptEdits`: Grok may change
   files, but arbitrary tool execution — Bash included, which is what

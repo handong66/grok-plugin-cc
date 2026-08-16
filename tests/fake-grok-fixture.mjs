@@ -122,6 +122,25 @@ if (args[0] === "--help" || args[0] === "-h") {
   process.exit(0);
 }
 
+// `grok import <transcript> --json` and `grok sessions list` back the transfer
+// path. GROK_FAKE_IMPORT_VISIBLE=no models the import that has not propagated
+// yet — the "first resume comes back empty" case the README documented and
+// nothing checked.
+const IMPORTED_SESSION_ID = "01a00943-0000-7000-8000-0000deadbeef";
+if (args[0] === "import") {
+  process.stdout.write(`${JSON.stringify({ sessionId: IMPORTED_SESSION_ID })}\n`);
+  process.exit(0);
+}
+
+if (args[0] === "sessions") {
+  logProbe("sessions");
+  const visible = process.env.GROK_FAKE_IMPORT_VISIBLE !== "no";
+  process.stdout.write(
+    ["Recent sessions:", visible ? `  ${IMPORTED_SESSION_ID}  imported transcript` : "  (none)", ""].join("\n")
+  );
+  process.exit(0);
+}
+
 if (args[0] === "models") {
   logProbe("models");
   if (authMode === "timeout") {
