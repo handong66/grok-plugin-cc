@@ -16,6 +16,7 @@ import { splitFinalOutput } from "./lib/output.mjs";
 import { loadHeadlessPreamble, loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
   describePrompt,
+  fmtAge,
   fmtDuration,
   firstLine,
   renderJobDetail,
@@ -34,6 +35,7 @@ import {
   readJobFile,
   reconcileOrphanJobs,
   resolveCacheFile,
+  resolveResumeCandidate,
   resolveJobLogFile,
   resolveJobPromptFile,
   resolveStateDir,
@@ -116,7 +118,11 @@ const SUBCOMMAND_USAGE = {
   "task-resume-candidate": [
     "Usage: grok-companion task-resume-candidate [--json]",
     "",
-    "Reports the Grok thread that `task --resume-last` would continue, if any."
+    "Reports the Grok thread that `task --resume-last` would continue, if any:",
+    "the newest completed task run with a Grok session id, preferring this",
+    "Claude session. Reports its age (`ageMs`/`ageLabel`) and prompt preview so",
+    "the caller can say how stale it is; age only disqualifies a candidate when",
+    "the `resumeMaxAgeMs` config key is set."
   ],
   transfer: [
     "Usage: grok-companion transfer [--source <claude-jsonl>]",
@@ -514,13 +520,20 @@ async function commandTask(tokens) {
   // Read-only unless the caller explicitly requested a write-capable run.
   const readOnly = flags.has("--read-only") || !flags.has("--write");
 
+  // Same resolver the `task-resume-candidate` helper uses, so the thread the
+  // user was asked to approve is the thread that actually gets continued.
+  // (SPEC G8)
   let resumeSessionId = null;
   if (flags.has("--resume-last")) {
-    const candidate = listJobs(cwd).find((job) => job.grokSessionId);
-    if (candidate) {
+    const candidate = resolveResumeCandidate(cwd, { sessionId: claudeSessionId() });
+    if (candidate && !candidate.stale) {
       resumeSessionId = candidate.grokSessionId;
+    } else if (candidate) {
+      print(
+        `The most recent resumable Grok thread (job ${candidate.jobId}) last ran ${fmtAge(candidate.ageMs) ?? "at an unknown time"}, past the configured resume age limit; starting a fresh run.`
+      );
     } else {
-      print("No previous Grok session found for this repository; starting a fresh run.");
+      print("No resumable Grok thread for this repository (a completed task run with a session id); starting a fresh run.");
     }
   }
 
@@ -1027,19 +1040,21 @@ function commandTaskResumeCandidate(tokens) {
   }
   const cwd = process.cwd();
   reconcileOrphanJobs(cwd);
-  const sessionId = claudeSessionId();
-  const candidates = listJobs(cwd).filter(
-    (job) => job.kind === "task" && job.status === "completed" && job.grokSessionId
-  );
-  const candidate = candidates.find((job) => sessionId && job.sessionId === sessionId) ?? candidates[0] ?? null;
+  const candidate = resolveResumeCandidate(cwd, { sessionId: claudeSessionId() });
 
+  // Age travels with the candidate instead of silently disqualifying it: the
+  // caller renders "last used 33 days ago" so the user can judge. (SPEC G8)
   const report = candidate
     ? {
         available: true,
-        jobId: candidate.id,
+        jobId: candidate.jobId,
         grokSessionId: candidate.grokSessionId,
-        endedAt: candidate.endedAt ?? candidate.updatedAt ?? null,
-        promptPreview: candidate.promptPreview ?? null
+        endedAt: candidate.endedAt,
+        ageMs: candidate.ageMs,
+        ageLabel: fmtAge(candidate.ageMs),
+        stale: candidate.stale,
+        fromCurrentSession: candidate.fromCurrentSession,
+        promptPreview: candidate.promptPreview
       }
     : { available: false };
 
@@ -1048,7 +1063,7 @@ function commandTaskResumeCandidate(tokens) {
   } else {
     print(
       report.available
-        ? `Resumable Grok thread: ${report.grokSessionId} (from job ${report.jobId}: ${report.promptPreview ?? ""})`
+        ? `Resumable Grok thread: ${report.grokSessionId} (from job ${report.jobId}, last used ${report.ageLabel ?? "at an unknown time"}: ${report.promptPreview ?? ""})`
         : "No resumable Grok thread for this repository."
     );
   }

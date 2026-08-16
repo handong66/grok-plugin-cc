@@ -12,6 +12,28 @@ export function fmtDuration(ms) {
   return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
 }
 
+// Coarse on purpose: this only ever answers "how stale is this thread?".
+// A 33-day-old resume candidate was once offered as "Recommended" with no hint
+// of its age. (SPEC G8)
+export function fmtAge(ms) {
+  if (!Number.isFinite(ms) || ms < 0) {
+    return null;
+  }
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) {
+    return "just now";
+  }
+  if (minutes < 60) {
+    return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  }
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
 export function firstLine(text, maxLength = 120) {
   const line = String(text ?? "").split(/\r?\n/, 1)[0].trim();
   return truncate(line, maxLength);

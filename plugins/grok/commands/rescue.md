@@ -28,7 +28,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" task-resume-candidate --
 
 - If that helper reports `available: true`, use `AskUserQuestion` exactly once to ask whether to continue the current Grok thread or start a new one.
 - The two choices must be:
-  - `Continue current Grok thread`
+  - `Continue current Grok thread` — put the helper's `ageLabel` and `promptPreview` in the option description, e.g. `last used 33 days ago: <preview>`. The candidate is the exact thread `--resume-last` will continue, and a month-old thread must not look like this morning's.
   - `Start a new Grok thread`
 - If the user is clearly giving a follow-up instruction such as "continue", "keep going", "resume", "apply the top fix", or "dig deeper", put `Continue current Grok thread (Recommended)` first.
 - Otherwise put `Start a new Grok thread (Recommended)` first.

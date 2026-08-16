@@ -278,6 +278,45 @@ export function reconcileOrphanJobs(cwd, { graceMs = ORPHAN_GRACE_MS, now = Date
   return orphans.map((job) => job.id);
 }
 
+// The one definition of "the thread `--resume-last` would continue".
+//
+// `task --resume-last` used to take the newest job with any session id at all,
+// while the candidate helper the rescue command shows the user required a
+// completed task from this session — so the user could approve one thread and
+// get another. Age is advisory by default (a 33-day-old thread is still offered,
+// with its age and preview, so the caller can say so); it only disqualifies a
+// candidate when `resumeMaxAgeMs` is configured. (SPEC G8)
+export function resolveResumeCandidate(cwd, { sessionId = null, maxAgeMs, now = Date.now() } = {}) {
+  const configured = maxAgeMs === undefined ? getConfig(cwd).resumeMaxAgeMs : maxAgeMs;
+  const limit = Number(configured) > 0 ? Number(configured) : null;
+  // Status filter is defence in depth: after the completion rules tightened, a
+  // turn-limited or empty run can hold a session id and a non-completed status.
+  const candidates = listJobs(cwd).filter(
+    (job) => job.kind === "task" && job.status === "completed" && job.grokSessionId
+  );
+  const job =
+    (sessionId ? candidates.find((candidate) => candidate.sessionId === sessionId) : null) ??
+    candidates[0] ??
+    null;
+  if (!job) {
+    return null;
+  }
+  const endedAt = job.endedAt ?? job.updatedAt ?? null;
+  const endedAtMs = Date.parse(endedAt ?? "");
+  const ageMs = Number.isFinite(endedAtMs) ? Math.max(0, now - endedAtMs) : null;
+  return {
+    job,
+    jobId: job.id,
+    grokSessionId: job.grokSessionId,
+    endedAt,
+    ageMs,
+    promptPreview: job.promptPreview ?? null,
+    fromCurrentSession: Boolean(sessionId) && job.sessionId === sessionId,
+    stale: limit != null && ageMs != null && ageMs > limit,
+    maxAgeMs: limit
+  };
+}
+
 export function setConfig(cwd, key, value) {
   return updateState(cwd, (state) => {
     state.config = {

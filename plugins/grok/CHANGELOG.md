@@ -126,6 +126,16 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   review finding F2)
 
 ### Changed
+- `task --resume-last` and the `task-resume-candidate` helper now share one
+  resolver (`resolveResumeCandidate`), so the thread the user approved in the
+  rescue prompt is the thread that gets continued. The run used to take the
+  newest job carrying any session id — any kind, any status, any age — while
+  the helper required a completed task from this Claude session. The helper now
+  also reports `ageMs`, `ageLabel`, `stale` and `fromCurrentSession`, and the
+  rescue command shows the age and preview in its "Continue current Grok
+  thread" option (a 33-day-old thread was once offered as "Recommended" with
+  nothing but the preview `<task>`). Age stays advisory unless the
+  `resumeMaxAgeMs` config key is set; there is no default limit. (SPEC G8)
 - The rescue forwarder is no longer told to return nothing when the call fails.
   That rule cost 9 of 28 rescue handoffs their answer — several while the job
   had already completed — and subagents violated it anyway to stay useful. The
