@@ -238,6 +238,28 @@ export function describeStorePlugin(storeDir) {
   return stateIndex > 0 ? parts[stateIndex - 1] : null;
 }
 
+// The data dir that would make `<...>/state/<store>` one of our own roots, i.e.
+// what DATA_DIR_ENV expects (resolveStateRoot appends `state` to it).
+function storeDataRoot(storeDir) {
+  const resolved = path.resolve(storeDir);
+  const parts = resolved.split(path.sep).filter(Boolean);
+  const stateIndex = parts.lastIndexOf("state");
+  return stateIndex > 0 ? path.sep + parts.slice(0, stateIndex).join(path.sep) : null;
+}
+
+// The location rule has one honest casualty: this plugin's own pre-0.2.0 store,
+// read from a shell where the SessionStart hook never exported the data dir,
+// sits outside our roots and is refused like anybody else's. The rule stays —
+// nothing on disk says whose an ownerless store is — but a caller who *does*
+// know needs to be told how to claim it, rather than left at "point it at a
+// grok-plugin-cc store". Both routes are deliberate acts, which is the point.
+export function describeOwnerlessRecovery(storeDir) {
+  const dataRoot = storeDataRoot(storeDir);
+  return `If you know that store is this plugin's own from before the owner field existed, claim it deliberately: add \`"owner": "${STATE_OWNER}"\` to its state.json${
+    dataRoot ? `, or re-run with ${DATA_DIR_ENV}=${dataRoot} so it sits under this runtime's own store root` : ""
+  }.`;
+}
+
 // Typed so every user-facing command can turn it into a diagnostic instead of
 // letting it reach the top-level handler as a Node stack trace: pointing
 // `--state-dir` at a sibling plugin's store is the *expected* next move after
@@ -277,7 +299,8 @@ export class ForeignStateStoreError extends Error {
       next,
       owner
         ? `Jobs owned by ${owner} are that plugin's companion to answer.`
-        : `An unclaimed store predates the owner field, so it may be any companion's${plugin ? ` — ${plugin} wrote the directory it sits in` : ""}. Writing to it would stamp it as ${STATE_OWNER}, drop the top-level keys this runtime does not know, close out its running jobs and delete job files past the ${MAX_JOBS}-job cap.`
+        : `An unclaimed store predates the owner field, so it may be any companion's${plugin ? ` — ${plugin} wrote the directory it sits in` : ""}. Writing to it would stamp it as ${STATE_OWNER}, drop the top-level keys this runtime does not know, close out its running jobs and delete job files past the ${MAX_JOBS}-job cap.`,
+      ...(owner ? [] : [describeOwnerlessRecovery(path.dirname(stateFile))])
     ];
   }
 }

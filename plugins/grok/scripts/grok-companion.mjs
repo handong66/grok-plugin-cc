@@ -40,6 +40,7 @@ import {
 import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
   clearFailureCooldown,
+  describeOwnerlessRecovery,
   describeStorePlugin,
   findJob,
   findJobInOtherStores,
@@ -1353,7 +1354,12 @@ function describeSiblingStores(searchedStore, jobId) {
       const plugin = describeStorePlugin(first.store);
       lines.push(
         `That store carries no owner field, so it is unclaimed${plugin ? ` and sits under ${plugin}` : ""}; ask that plugin's companion for the job.`,
-        `Pointing --state-dir at it is refused: this runtime would otherwise stamp it as ${STATE_OWNER} and prune its job files.`
+        `Pointing --state-dir at it is refused: this runtime would otherwise stamp it as ${STATE_OWNER} and prune its job files.`,
+        // Our own 0.1-era stores are ownerless too, and in a shell where the
+        // SessionStart hook never exported the data dir they land outside our
+        // roots — the same dead end SPEC G7 exists to close. The caller is the
+        // only one who can know, so give them the deliberate way to say so.
+        describeOwnerlessRecovery(first.store)
       );
     }
   } else if (scan.scanned > 0) {

@@ -429,6 +429,15 @@ Read first if you are upgrading from 0.1.1:
   the job as still running, in the one command whose whole purpose is waiting for
   it to end. (external review X6)
 
+- Refusing an unclaimed job store now says how to claim one you know is yours.
+  This plugin's own pre-0.2.0 stores carry no owner field either, and read from
+  a shell where the SessionStart hook never exported the data dir they sit
+  outside this runtime's roots — so the fix above refuses them too, and the
+  diagnostic stopped at "point it at a grok-plugin-cc store". It now names both
+  deliberate routes: add `"owner": "grok-plugin-cc"` to the store's state.json,
+  or re-run with `GROK_COMPANION_DATA_DIR=<the directory above its state/>`.
+  Nothing is adopted automatically; the caller is the only one who can know
+  whose an ownerless store is.
 - A flag grok itself rejects is classified as `unsupported_cli_flag` even when
   grok phrases it in its own words. The classifier knew clap's wording
   (`unexpected argument`, `a value is required for`) but not grok's own

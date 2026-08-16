@@ -514,6 +514,41 @@ test("an ownerless store outside our roots is refused, and never offered as a pi
   assert.ok(!fs.existsSync(path.join(store, "gate-enabled")), "no marker may appear in a foreign store");
 });
 
+// The location rule has one honest casualty: our own pre-0.2.0 store, read from
+// a shell where the SessionStart hook never exported the data dir, is outside
+// our roots and gets refused like anybody else's. The rule stays — the runtime
+// cannot tell whose an ownerless store is — but the refusal has to say how a
+// caller who *does* know can claim it, instead of ending at "point it at a
+// grok-plugin-cc store". (external review re-review regression 1)
+test("the refusal says how to claim an ownerless store you know is yours", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const jobId = "grok-task-legacy-elsewhere";
+  const store = seedSiblingStore(fake.homeDir, "grok-inline", "some-repo-abc12345", {
+    version: 1,
+    config: {},
+    jobs: [{ id: jobId, status: "completed" }]
+  });
+  const dataRoot = path.dirname(path.dirname(store));
+
+  const pinned = runCompanion(["result", jobId, "--state-dir", store], { env: fake.env, cwd });
+  assert.equal(pinned.status, 1);
+  assert.match(pinned.stdout, /carries no owner field/);
+  assert.match(pinned.stdout, new RegExp(`GROK_COMPANION_DATA_DIR=${dataRoot}`));
+  assert.match(pinned.stdout, /"owner": "grok-plugin-cc"/);
+
+  // The same recovery route is offered where the dead end actually starts.
+  const miss = runCompanion(["result", jobId], { env: fake.env, cwd });
+  assert.equal(miss.status, 1);
+  assert.match(miss.stdout, /unclaimed/);
+  assert.match(miss.stdout, new RegExp(`GROK_COMPANION_DATA_DIR=${dataRoot}`));
+  assert.doesNotMatch(
+    miss.stdout,
+    new RegExp(`Re-run with --state-dir ${store}`),
+    "naming the recovery route is not the same as advertising the store as a pin target"
+  );
+});
+
 // The mirror case: our own pre-0.2.0 stores have no owner field either, and they
 // do sit under a root this plugin writes to. Those stay readable — otherwise the
 // fix above would strand every job recorded before this release.
