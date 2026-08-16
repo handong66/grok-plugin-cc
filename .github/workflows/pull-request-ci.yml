@@ -1,0 +1,49 @@
+name: Pull Request CI
+
+# SPEC X8: of the four sibling plugin repositories only one had CI, so every
+# release gate ran on the author's own macOS machine — while the user's stated
+# expectation was "push the branch, open a PR, wait for CI, then release".
+# Both platforms run, because the runtime spawns processes and resolves paths.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [20, 22]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Syntax-check every runtime file
+        run: |
+          for file in plugins/grok/scripts/*.mjs plugins/grok/scripts/lib/*.mjs; do
+            node --check "$file" || exit 1
+          done
+
+      # No grok binary here, so this asserts the diagnostic path itself: setup
+      # must report a missing CLI without failing or hanging.
+      - name: Companion setup reports a missing CLI cleanly
+        run: node plugins/grok/scripts/grok-companion.mjs setup --json
