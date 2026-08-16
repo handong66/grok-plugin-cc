@@ -27,12 +27,15 @@ import {
 } from "./lib/render.mjs";
 import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, STATE_DIR_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
+  clearFailureCooldown,
   findJob,
   generateJobId,
   getConfig,
   isForeignJobId,
   listJobs,
+  readFailureCooldown,
   readJobFile,
+  recordFailureCooldown,
   reconcileOrphanJobs,
   resolveCacheFile,
   resolveResumeCandidate,
@@ -91,7 +94,8 @@ const SUBCOMMAND_USAGE = {
     "  --resume-last         continue the most recent resumable Grok thread for this repository",
     "  --json-schema <s>     ask Grok for JSON matching this schema (file path or inline JSON)",
     "  --expect-json         fail the run when the answer carries no machine-readable object",
-    "  --no-preamble         do not send the headless delegation preamble as `grok --rules`"
+    "  --no-preamble         do not send the headless delegation preamble as `grok --rules`",
+    "  --ignore-cooldown     run even while a quota/auth hold from the last failure is active"
   ],
   review: [
     "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--timeout-ms <ms>] [--json]",
@@ -167,6 +171,40 @@ function resolveRunTimeoutMs(cwd, flagValue) {
     }
   }
   return DEFAULT_RUN_TIMEOUT_MS;
+}
+
+// A run refused before it starts, because the last one failed for a reason
+// that cannot resolve itself inside the hold. Costs nothing and creates no job
+// record. (SPEC GC5)
+function refusedByCooldown({ flags, asJson }) {
+  if (flags.has("--ignore-cooldown")) {
+    return false;
+  }
+  const cooldown = readFailureCooldown();
+  if (!cooldown) {
+    return false;
+  }
+  const remaining = fmtDuration(cooldown.expiresAt - Date.now());
+  const failure = { code: cooldown.code, retryable: false, guidance: cooldown.guidance ?? null };
+  const note =
+    `Grok reported ${cooldown.code} at ${cooldown.at}; that will not fix itself within the hold, so this call was refused ` +
+    `without contacting Grok (${remaining} left). Run /grok:setup once the account works again, or pass --ignore-cooldown to try anyway.`;
+  if (asJson) {
+    printJson({ ok: false, jobId: null, failure, cooldown, reason: note });
+  } else {
+    print(
+      [
+        `Failure: ${failure.code} (retryable: no)`,
+        failure.guidance ? `Next: ${failure.guidance}` : null,
+        "",
+        note
+      ]
+        .filter((line) => line !== null)
+        .join("\n")
+    );
+  }
+  process.exitCode = 1;
+  return true;
 }
 
 // The job handle must never land inside a `--json` envelope, so it goes to
@@ -338,6 +376,14 @@ async function executeJob({
         structuredOutputMissing,
         timedOut: Boolean(outcome.timedOut)
       });
+  // A non-retryable account failure holds off the next call for 15 minutes; a
+  // run that worked proves the account is fine and lifts any hold. (SPEC GC5)
+  if (failure) {
+    recordFailureCooldown(failure);
+  } else {
+    clearFailureCooldown();
+  }
+
   // grok reports turns, cost and per-model usage in its headless payload and
   // this runtime used to throw all three away, which is why all 41 recorded
   // jobs had `model: null`. (SPEC G6)
@@ -372,7 +418,10 @@ async function executeJob({
     resultComplete,
     evidence: { turnsUsed: numTurns, toolCallCount: null, evidenceLevel },
     errorMessage: grokError,
-    rawOutput: parsed.text ?? outcome.stdout ?? "",
+    // An `{"type":"error"}` payload is not a partial answer: reporting the
+    // envelope as `rawOutput` is what printed one 402 message twice more, as
+    // "Partial output" and in the stderr block. (SPEC GC5)
+    rawOutput: grokError ? (typeof parsed.text === "string" ? parsed.text : "") : (parsed.text ?? outcome.stdout ?? ""),
     finalText: split.finalText,
     narration: split.narration,
     structuredOutput: split.structuredOutput,
@@ -480,6 +529,7 @@ async function commandTask(tokens) {
       "--prompt-stdin",
       "--expect-json",
       "--no-preamble",
+      "--ignore-cooldown",
       ...HELP_FLAGS
     ]
   });
@@ -519,6 +569,10 @@ async function commandTask(tokens) {
       return;
     }
     jsonSchema = loaded.schema;
+  }
+
+  if (refusedByCooldown({ flags, asJson })) {
+    return;
   }
 
   const availability = requireGrokReady({ asJson });
@@ -607,7 +661,7 @@ async function commandTask(tokens) {
 async function commandReview(tokens, { adversarial }) {
   const { flags, rest, errors } = parseFlags(tokens, {
     valueFlags: ["--base", "--scope", "--timeout-ms"],
-    booleanFlags: ["--json", "--wait", "--background", ...HELP_FLAGS]
+    booleanFlags: ["--json", "--wait", "--background", "--ignore-cooldown", ...HELP_FLAGS]
   });
   if (wantsHelp(flags)) {
     printSubcommandHelp(adversarial ? "adversarial-review" : "review");
@@ -619,6 +673,9 @@ async function commandReview(tokens, { adversarial }) {
     return;
   }
   const asJson = flags.has("--json");
+  if (refusedByCooldown({ flags, asJson })) {
+    return;
+  }
   const availability = requireGrokReady({ asJson });
   if (!availability) {
     return;
@@ -772,6 +829,12 @@ async function commandSetup(tokens) {
 
   // /grok:setup is the explicit re-check surface, so it never reads the cache.
   const availability = getGrokAvailability({ refresh: true });
+  // It is also the documented way out of a quota/auth hold: an explicit
+  // re-check that finds a usable CLI lifts it. (SPEC GC5)
+  const clearedCooldown = readFailureCooldown();
+  if (clearedCooldown && availability.available && availability.auth !== "no") {
+    clearFailureCooldown();
+  }
   const gateEnabled = Boolean(getConfig(cwd).stopReviewGate);
   const inconclusive = availability.available && availability.auth === "unknown";
   const report = {
@@ -783,6 +846,7 @@ async function commandSetup(tokens) {
     defaultModel: availability.defaultModel ?? null,
     models: availability.models ?? [],
     stopReviewGate: gateEnabled,
+    clearedFailureHold: clearedCooldown ? clearedCooldown.code : null,
     nodeVersion: process.version,
     stateDir: resolveStateDir(cwd),
     guidance: !availability.available
@@ -823,6 +887,11 @@ async function commandSetup(tokens) {
         : availability.auth === "no"
           ? "Authentication: not signed in. Run `!grok login`."
           : `Authentication: could not tell (${availability.detail ?? "no detail"}). Runs proceed anyway.`
+    );
+  }
+  if (report.clearedFailureHold) {
+    lines.push(
+      `Cleared the ${report.clearedFailureHold} hold left by the last failed run; the next task will contact Grok again.`
     );
   }
   lines.push(`Node: ${process.version}`);

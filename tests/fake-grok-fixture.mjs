@@ -185,6 +185,15 @@ if (args[0] === "models") {
       1
     );
   }
+  if (mode === "quota-payload") {
+    // The same 402 text arriving on both channels at once: as grok's error
+    // payload on stdout and as the stderr tail, which is how one message ended
+    // up printing it three times.
+    const message =
+      'Internal error: {"message": "API error (status 402 Payment Required): Grok Build usage balance exhausted. Please add credits.", "http_status": 402}';
+    process.stdout.write(`${JSON.stringify({ type: "error", message })}\n`);
+    fail(message, 1);
+  }
   if (mode === "usage-error") {
     fail("error: a value is required for '--single <PROMPT>' but none was supplied", 2);
   }

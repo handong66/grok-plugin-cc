@@ -96,6 +96,31 @@ export function renderTaskOutput(job, payload) {
   return `${body}\n${footer(job)}`;
 }
 
+// Whitespace and JSON escaping are stripped before comparison: the same
+// message arriving once as grok's error payload and once as the raw envelope
+// that carried it differs only by backslashes.
+function normalizeBlock(text) {
+  return String(text ?? "")
+    .replace(/\\(["\\])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// One 402 payload was printed three times in a single message — as
+// `errorMessage`, as the fenced stderr tail and as "Partial output" — and the
+// orchestrator kept dispatching to the exhausted account anyway. A later block
+// is dropped when it says nothing the reader has not already seen: it is
+// contained in an earlier block, or an earlier block already covers at least
+// four fifths of it. Below that it carries real extra content and is kept.
+// (SPEC GC5)
+const REPEAT_COVERAGE = 0.8;
+
+function isRepeat(shown, candidate) {
+  return shown.some(
+    (text) => text.includes(candidate) || (candidate.includes(text) && text.length / candidate.length >= REPEAT_COVERAGE)
+  );
+}
+
 export function renderTaskFailure(job, payload) {
   const lines = [];
   // The code and the next step come first: the rescue subagent forwards this
@@ -109,19 +134,25 @@ export function renderTaskFailure(job, payload) {
     lines.push("");
   }
   lines.push(`Grok ${job.kind} run failed (exit code ${payload.exitCode ?? "unknown"}).`);
-  if (payload.errorMessage) {
-    lines.push(`Grok reported: ${payload.errorMessage}`);
-  }
-  if (payload.spawnError) {
-    lines.push(`Spawn error: ${payload.spawnError}`);
-  }
-  const stderr = String(payload.stderrTail ?? "").trim();
-  if (stderr) {
-    lines.push("", "Most recent stderr:", "```", stderr.split(/\r?\n/).slice(-15).join("\n"), "```");
-  }
-  if (String(payload.rawOutput ?? "").trim()) {
-    lines.push("", "Partial output:", String(payload.rawOutput).trim());
-  }
+
+  const shown = [];
+  const push = (block, render) => {
+    const text = String(block ?? "").trim();
+    const normalized = normalizeBlock(text);
+    if (!normalized || isRepeat(shown, normalized)) {
+      return;
+    }
+    shown.push(normalized);
+    render(text);
+  };
+
+  push(payload.errorMessage, (text) => lines.push(`Grok reported: ${text}`));
+  push(payload.spawnError, (text) => lines.push(`Spawn error: ${text}`));
+  push(String(payload.stderrTail ?? "").split(/\r?\n/).slice(-15).join("\n"), (text) =>
+    lines.push("", "Most recent stderr:", "```", text, "```")
+  );
+  push(payload.rawOutput, (text) => lines.push("", "Partial output:", text));
+
   lines.push(footer(job));
   return lines.join("\n");
 }

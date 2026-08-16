@@ -126,6 +126,22 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   review finding F2)
 
 ### Changed
+- A failed run prints each piece of evidence once. The same 402 payload used to
+  appear three times in one message — as `errorMessage`, as the fenced stderr
+  tail and as "Partial output" — so a later block is now dropped when an
+  earlier one already covers it (comparison ignores whitespace and JSON
+  escaping), and an `{"type":"error"}` envelope is no longer reported as
+  partial output, because it is not an answer. Stderr that adds real content is
+  still shown. (SPEC GC5)
+- Non-retryable account failures now hold off the next call. After
+  `quota_exhausted` or `auth_required`, `task` / `review` refuse to run for 15
+  minutes: they print the typed code, the guidance and when the failure
+  happened in well under a second, without contacting Grok and without creating
+  a job record — the recorded 402 was followed by the orchestrator dispatching
+  more work to the same exhausted account. The hold is machine-wide (it is a
+  property of the account, not of a checkout), and it is lifted by any
+  successful run, by `/grok:setup`, or bypassed for one call with
+  `--ignore-cooldown`. (SPEC GC5)
 - An unknown subcommand now prints `Unknown subcommand '<x>'. Available: …` and
   exits 2 instead of printing the generic help and exiting 0, which is how a
   recorded `grok-companion doctor --json` call looked exactly like success. A

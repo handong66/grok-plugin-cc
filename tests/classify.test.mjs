@@ -138,7 +138,12 @@ test("a 402 run reports its code, its retryability and a next step everywhere", 
   assert.equal(payload.failure.retryable, false);
   assert.match(payload.failure.guidance, /top up|switch account/i);
 
-  const rendered = runCompanion(["task", "--write", "burn", "credits"], { env: fake.env, cwd });
+  // The first failure now holds off further calls for 15 minutes (GC5), so the
+  // rendered view is asked for explicitly rather than by repeating the call.
+  const rendered = runCompanion(["task", "--write", "--ignore-cooldown", "burn", "credits"], {
+    env: fake.env,
+    cwd
+  });
   assert.equal(rendered.status, 1);
   assert.match(rendered.stdout, /Failure: quota_exhausted \(retryable: no\)/);
   assert.match(rendered.stdout, /Next: /);

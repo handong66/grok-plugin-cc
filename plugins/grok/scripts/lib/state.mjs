@@ -73,6 +73,48 @@ export function writeCacheFile(name, payload) {
   }
 }
 
+// A short-lived, machine-wide "do not bother" marker for the two failures that
+// are certain to repeat until a human acts: an exhausted balance and refused
+// credentials. The recorded 402 was followed by the orchestrator dispatching
+// more work to the same dead seat. It lives beside the probe caches because it
+// is a property of the account, not of a checkout. (SPEC GC5)
+const COOLDOWN_FILE = "failure-cooldown.json";
+export const COOLDOWN_TTL_MS = 15 * 60 * 1000;
+export const COOLDOWN_CODES = new Set(["quota_exhausted", "auth_required"]);
+
+export function recordFailureCooldown(failure, { now = Date.now(), ttlMs = COOLDOWN_TTL_MS } = {}) {
+  if (!failure || failure.retryable || !COOLDOWN_CODES.has(failure.code)) {
+    return null;
+  }
+  const marker = {
+    code: failure.code,
+    guidance: failure.guidance ?? null,
+    at: new Date(now).toISOString(),
+    expiresAt: now + ttlMs
+  };
+  writeCacheFile(COOLDOWN_FILE, marker);
+  return marker;
+}
+
+export function readFailureCooldown({ now = Date.now() } = {}) {
+  const marker = readCacheFile(COOLDOWN_FILE);
+  if (!marker || !Number.isFinite(marker.expiresAt) || marker.expiresAt <= now) {
+    return null;
+  }
+  return marker;
+}
+
+// Anything that proves the account works again clears it: a successful run and
+// an explicit /grok:setup re-check.
+export function clearFailureCooldown() {
+  try {
+    fs.rmSync(path.join(resolveStateRoot(), COOLDOWN_FILE), { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveStateDir(cwd) {
   // An explicit store wins over any derivation: this is the escape hatch for
   // "the job is somewhere else and I know where" (SPEC G7). It names the
