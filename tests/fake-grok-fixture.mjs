@@ -26,6 +26,9 @@
 //                         NotebookEdit
 //   GROK_FAKE_PROBE_LOG   when set, one line per `models` / `--help` probe is
 //                         appended there so tests can prove probes are cached
+//   GROK_FAKE_IGNORE_SCHEMA  answer in prose even when --json-schema asks for a
+//                         verdict object (the real CLI has never been observed
+//                         returning `structuredOutput`)
 
 import fs from "node:fs";
 import process from "node:process";
@@ -225,8 +228,20 @@ if (args[0] === "models") {
     total_cost_usd: 0.0082,
     modelUsage: { "fake-model-1": { input_tokens: 8, output_tokens: 2 } }
   };
-  if (mode === "review-json") {
-    payload.text = "Reviewed the diff.";
+  // A schema that asks for a verdict gets a verdict object back, whatever the
+  // mode: that is what `--json-schema` means, and it is how the review leg of
+  // `setup --self-test` exercises the chain end to end.
+  // GROK_FAKE_IGNORE_SCHEMA models the build that answers in prose anyway —
+  // `structuredOutput` has never been observed from the real CLI.
+  const schemaIndex = args.indexOf("--json-schema");
+  const reviewSchemaRequested =
+    !process.env.GROK_FAKE_IGNORE_SCHEMA &&
+    schemaIndex !== -1 &&
+    String(args[schemaIndex + 1] ?? "").includes('"verdict"');
+  if (mode === "review-json" || reviewSchemaRequested) {
+    if (mode === "review-json") {
+      payload.text = "Reviewed the diff.";
+    }
     payload.structuredOutput = {
       verdict: "needs-attention",
       summary: "Fake review summary.",

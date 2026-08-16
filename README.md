@@ -66,10 +66,17 @@ After install, you should see:
 - the slash commands listed below
 - the `grok:grok-rescue` subagent in `/agents`
 
-One simple first run is:
+To confirm the whole path works before you rely on it — one bounded read-only turn plus one
+minimal review, using the exact flags this plugin sends:
 
 ```bash
-/grok:review --background
+/grok:setup --self-test
+```
+
+Then a first real run:
+
+```bash
+/grok:rescue investigate why the tests started failing
 /grok:status
 /grok:result
 ```
@@ -172,9 +179,15 @@ Checks whether the Grok CLI is installed and authenticated, and manages the opti
 
 ```bash
 /grok:setup
+/grok:setup --self-test
 /grok:setup --enable-review-gate
 /grok:setup --disable-review-gate
 ```
+
+Plain `/grok:setup` spends no Grok turns. `--self-test` spends two: a bounded read-only probe with
+the exact flag set the runtime sends, and a minimal end-to-end review of a synthetic one-line diff
+through `--json-schema` and the renderer. It reports which argument the CLI objected to when a leg
+fails, which is the fastest way to see that the installed Grok CLI and this plugin disagree.
 
 When the review gate is enabled, the plugin uses a `Stop` hook to run a targeted Grok review of
 Claude's previous turn. If that review finds issues, the stop is blocked so Claude can address

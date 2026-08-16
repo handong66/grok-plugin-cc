@@ -75,9 +75,10 @@ const SUBCOMMAND_USAGE = {
     "",
     "Reports whether the Grok CLI is installed, signed in, and which model it defaults to.",
     "Always re-probes; never reads the cached availability result.",
-    "  --self-test  spend one real Grok turn on a bounded read-only probe that uses",
-    "               the exact flag set this runtime sends, and report which argument",
-    "               the CLI rejected if it fails"
+    "  --self-test  spend two real Grok turns end to end: a bounded read-only probe",
+    "               using the exact flag set this runtime sends (reporting which",
+    "               argument the CLI rejected if it fails), and one minimal review of",
+    "               a synthetic one-line diff through --json-schema and the renderer"
   ],
   task: [
     "Usage: grok-companion task [options] <task text>",
@@ -829,6 +830,85 @@ async function runSelfTest() {
   };
 }
 
+// The whole review chain — collectReviewInput, the schema, `--json-schema`,
+// renderReviewOutput — has never run against the real CLI: all 41 recorded jobs
+// were `kind="task"`, and the tool histogram holds no review at all. One
+// synthetic diff exercises it end to end for the price of a single turn.
+// (SPEC 补充 2)
+const SELF_TEST_DIFF = [
+  "diff --git a/self-test.mjs b/self-test.mjs",
+  "--- a/self-test.mjs",
+  "+++ b/self-test.mjs",
+  "@@ -1,3 +1,3 @@",
+  " export function readTimeout(config) {",
+  "-  return config.timeoutMs ?? 30000;",
+  "+  return config.timeoutMs;",
+  " }"
+].join("\n");
+
+async function runSelfTestReview() {
+  const prompt = interpolateTemplate(loadPromptTemplate(ROOT_DIR, "review"), {
+    TARGET_LABEL: "grok-companion self-test (synthetic one-line diff)",
+    REVIEW_INPUT: SELF_TEST_DIFF,
+    THREAT_MODEL: THREAT_MODEL_UNSPECIFIED
+  });
+  const promptFile = resolveCacheFile("self-test-review-prompt.md");
+  fs.writeFileSync(promptFile, prompt, "utf8");
+  const outcome = await runGrok(
+    {
+      prompt,
+      promptFile,
+      readOnly: true,
+      alwaysApprove: false,
+      verbatim: true,
+      jsonSchema: loadReviewSchema(),
+      rules: [loadHeadlessPreamble(ROOT_DIR), loadReadOnlyPreamble(ROOT_DIR), REVIEW_RULES]
+        .filter(Boolean)
+        .join("\n\n")
+    },
+    { cwd: process.cwd() }
+  );
+
+  const parsed = outcome.parsed ?? {};
+  const grokError = parsed.type === "error" ? (parsed.message ?? "unknown grok error") : null;
+  const review = parsed.structuredOutput ?? null;
+  const schemaMatched =
+    Boolean(review) && typeof review === "object" && typeof review.verdict === "string" && review.verdict.trim() !== "";
+  const ok = outcome.exitCode === 0 && !outcome.spawnError && !grokError && schemaMatched;
+  const stderrTail = String(outcome.stderrTail ?? "").trim();
+  return {
+    ok,
+    // The point is that the chain runs and renders, not which verdict it gave.
+    schemaMatched,
+    verdict: schemaMatched ? review.verdict : null,
+    findings: schemaMatched && Array.isArray(review.findings) ? review.findings.length : null,
+    evidenceReported: schemaMatched && Array.isArray(review.evidence_checked) ? review.evidence_checked.length : null,
+    renderedFirstLine: firstLine(
+      renderReviewOutput(
+        { id: "self-test", kind: "review", status: ok ? "completed" : "failed", durationMs: outcome.durationMs },
+        { structuredOutput: review, rawOutput: parsed.text ?? "" }
+      ),
+      100
+    ),
+    durationMs: outcome.durationMs,
+    exitCode: outcome.exitCode,
+    flagsSent: outcome.flags ?? [],
+    omittedFlags: outcome.omittedFlags ?? [],
+    failure: ok
+      ? null
+      : classifyFailure({
+          exitCode: outcome.exitCode,
+          spawnError: outcome.spawnError,
+          stderrTail,
+          parsedError: grokError,
+          durationMs: outcome.durationMs,
+          stopReason: parsed.stopReason ?? null,
+          timedOut: Boolean(outcome.timedOut)
+        }),
+    stderrTail: ok ? null : stderrTail.split(/\r?\n/).slice(-5).join("\n") || null
+  };
+}
+
 async function commandSetup(tokens) {
   const { flags } = parseFlags(tokens, {
     booleanFlags: [
@@ -883,12 +963,13 @@ async function commandSetup(tokens) {
           : null
   };
 
-  // Opt-in: it is the only path in this runtime that spends a real Grok turn.
+  // Opt-in: it is the only path in this runtime that spends real Grok turns —
+  // two of them, one per surface (task flags, review chain).
   if (flags.has("--self-test")) {
-    report.selfTest = availability.available
-      ? await runSelfTest()
-      : { ok: false, skipped: "the grok binary was not found on PATH" };
-    if (!report.selfTest.ok) {
+    const skipped = { ok: false, skipped: "the grok binary was not found on PATH" };
+    report.selfTest = availability.available ? await runSelfTest() : skipped;
+    report.selfTestReview = availability.available ? await runSelfTestReview() : skipped;
+    if (!report.selfTest.ok || !report.selfTestReview.ok) {
       report.ok = false;
       process.exitCode = 1;
     }
@@ -944,6 +1025,30 @@ async function commandSetup(tokens) {
       }
       if (selfTest.stderrTail) {
         lines.push("  stderr:", selfTest.stderrTail.replace(/^/gm, "  "));
+      }
+    }
+  }
+  const reviewTest = report.selfTestReview;
+  if (reviewTest) {
+    if (reviewTest.skipped) {
+      lines.push(`Review self-test: skipped (${reviewTest.skipped})`);
+    } else if (reviewTest.ok) {
+      lines.push(
+        `Review self-test: PASS in ${fmtDuration(reviewTest.durationMs)} — verdict "${reviewTest.verdict}", ` +
+          `${reviewTest.findings} finding(s), ${reviewTest.evidenceReported} evidence entr(ies)`
+      );
+    } else {
+      lines.push(
+        `Review self-test: FAIL (${reviewTest.failure?.code ?? (reviewTest.schemaMatched ? "unknown" : "schema_mismatch")})`
+      );
+      if (!reviewTest.schemaMatched) {
+        lines.push("  Grok answered, but not with an object matching schemas/review-output.schema.json.");
+      }
+      if (reviewTest.failure?.guidance) {
+        lines.push(`  Next: ${reviewTest.failure.guidance}`);
+      }
+      if (reviewTest.stderrTail) {
+        lines.push("  stderr:", reviewTest.stderrTail.replace(/^/gm, "  "));
       }
     }
   }

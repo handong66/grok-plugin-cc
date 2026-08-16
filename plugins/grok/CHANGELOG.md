@@ -20,6 +20,14 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   `failed / worker_error (worker died, orphaned run)`. Records with no pid yet,
   a live pid, or an update in the last 15 seconds are left alone, so a run
   finishing in another process is never stolen from under it. (SPEC G4)
+- `setup --self-test` now also drives one minimal review end to end: a
+  synthetic one-line diff through the review prompt, `--json-schema`, the
+  schema and `renderReviewOutput`, reporting the verdict, the finding count and
+  whether the answer matched the schema at all. That chain had never run
+  against the real CLI — all 41 recorded jobs were tasks and the tool histogram
+  holds no review — while the README's first example was `/grok:review
+  --background`. `--self-test` now costs two Grok turns, and the README's first
+  example is the self-test followed by a `/grok:rescue` task. (SPEC 补充 2)
 - `setup --self-test` spends one real Grok turn on a bounded read-only probe
   built from the exact flag set this runtime sends (`--prompt-file`,
   `--output-format json`, `--no-memory`, `--max-turns 1`, the read-only deny

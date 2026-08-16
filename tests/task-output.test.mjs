@@ -164,7 +164,15 @@ test("splitFinalOutput can be told not to scrape the prose", () => {
 });
 
 test("a review whose prose happens to contain JSON is not turned into a verdict", () => {
-  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: 'I could not review.\n{"note":"unrelated"}' } });
+  // GROK_FAKE_IGNORE_SCHEMA: this build answers in prose despite the schema —
+  // the case that matters, since `structuredOutput` has never been observed
+  // from the real CLI.
+  const fake = makeFakeEnv({
+    extra: {
+      GROK_FAKE_TEXT: 'I could not review.\n{"note":"unrelated"}',
+      GROK_FAKE_IGNORE_SCHEMA: "1"
+    }
+  });
   const cwd = makeTempGitRepo();
 
   const result = runCompanion(["review", "--json"], { env: fake.env, cwd });
