@@ -37,14 +37,38 @@ const SIGNED_IN_MARKERS = /logged in|signed in/i;
 const READ_ONLY_DENY_RULES = ["Write", "Edit", "MultiEdit"];
 export const READ_ONLY_DEGRADED_WARNING =
   "read-only enforcement degraded: this grok build does not declare `--deny`, so the run carries no explicit tool denial (it is still not auto-approved). Run /grok:setup to check the installed CLI.";
-// SPEC G11: a write-capable run used to mean `--always-approve`, whose own help
-// text is "Auto-approve all tool executions" — Bash included — with no step in
-// between. The ladder's middle rung is `--permission-mode acceptEdits`: edits
-// without a blanket approval of arbitrary commands. `--yolo` is the way back to
-// the old behaviour, and it must be asked for.
-export const WRITE_PERMISSION_MODE = "acceptEdits";
+// SPEC G11 wanted a middle rung between a read-only run and `--always-approve`
+// ("Auto-approve all tool executions", Bash included), and made one real
+// write-capable run the precondition for shipping it. That run happened on
+// 2026-08-16 against grok 1.0.3, and the middle rung is not there: under
+// `--permission-mode acceptEdits` a headless run is cancelled at its first tool
+// call — not merely Bash, but a plain file Write, the one thing the mode is
+// named for. Same prompt, same throwaway repo, one run each:
+//   --write            (acceptEdits) stopReason cancelled, num_turns 1, nothing written
+//   --permission-mode dontAsk        stopReason cancelled, num_turns 1, nothing written
+//   --write --yolo     (always-approve) end_turn, command ran, file written
+//   --permission-mode auto           end_turn, command ran, file written
+// So the default for a write run goes back to what 0.1.1 shipped and what all
+// 31 recorded rescue runs used. Naming a mode explicitly still works — a later
+// grok build may make the rung real, and `auto` already works today. Set this
+// constant to a mode string to make that mode the default again; G11's other
+// half, recording which rung each run used, is unaffected.
+export const WRITE_PERMISSION_MODE = null;
+// Modes observed to cancel a headless run at its first tool call on grok 1.0.3.
+// Asking for one is allowed, never silent: the run comes back with a stub of an
+// answer and `cancelled_output`, which reads like a fluke rather than a setting.
+export const HEADLESS_CANCELLING_MODES = new Set(["acceptEdits", "dontAsk"]);
+export function headlessCancellingModeWarning(mode) {
+  return (
+    `\`--permission-mode ${mode}\` cancelled every headless run tested against grok 1.0.3 at the first tool call ` +
+    "(including a plain file write), so this run may come back with a stub answer and `cancelled_output`. " +
+    "`auto` and `--yolo` both execute tools; a read-only run needs neither."
+  );
+}
 export const PERMISSION_LADDER_DEGRADED_WARNING =
-  "this grok build does not declare `--permission-mode`, so the write run fell back to `--always-approve` (which approves Bash too). Run /grok:setup to check the installed CLI.";
+  "this grok build does not declare `--permission-mode`, so the requested mode was dropped and the run used `--always-approve` (which approves Bash too). Run /grok:setup to check the installed CLI.";
+export const YOLO_OVERRIDES_MODE_WARNING =
+  "`--yolo` and `--permission-mode` were both given; `--yolo` wins, so the named mode was not sent.";
 const STDERR_TAIL_CHARS = 4000;
 
 export function resolveModelAlias(model) {
@@ -341,33 +365,48 @@ export function buildGrokArgsDetailed({
   if (rules && supports("--rules")) {
     emit("--rules", rules);
   }
-  // The permission ladder (SPEC G11). Every run now records which rung it used,
+  // The permission ladder (SPEC G11). Every run records which rung it used,
   // which was previously unknowable after the fact:
   //   read-only            deny rules, no approval flag  (unchanged)
   //   read-only + mode     an explicitly requested mode, e.g. `plan`
-  //   write                --permission-mode acceptEdits
-  //   write + yolo         --always-approve, the pre-0.2.0 behaviour
+  //   write                --always-approve (the requested middle rung does not
+  //                        execute tools headlessly — see WRITE_PERMISSION_MODE)
+  //   write + mode         exactly the mode named, warned about when it is one
+  //                        of the modes that cancel headless runs
   let permissionSummary = readOnly ? "read-only (deny rules)" : null;
+  const requestedMode = permissionMode || (readOnly ? null : WRITE_PERMISSION_MODE);
+  const noteModeRisk = (mode) => {
+    if (HEADLESS_CANCELLING_MODES.has(mode)) {
+      warnings.push(headlessCancellingModeWarning(mode));
+    }
+  };
   if (!readOnly && alwaysApprove) {
     if (supports("--always-approve")) {
       emit("--always-approve");
       permissionSummary = "always-approve (approves Bash too)";
+      // Both were asked for; saying which one lost beats dropping one of them.
+      if (permissionMode) {
+        warnings.push(YOLO_OVERRIDES_MODE_WARNING);
+      }
     }
   } else if (!readOnly) {
-    const mode = permissionMode || WRITE_PERMISSION_MODE;
-    if (supports("--permission-mode")) {
-      emit("--permission-mode", mode);
-      permissionSummary = mode;
+    if (requestedMode && supports("--permission-mode")) {
+      emit("--permission-mode", requestedMode);
+      permissionSummary = requestedMode;
+      noteModeRisk(requestedMode);
     } else if (supports("--always-approve")) {
-      // A write run with no approval mechanism at all would stall on the first
-      // edit, so the old behaviour is the fallback — but it is announced.
+      // A write run with no approval mechanism at all is cancelled at its first
+      // tool call, so this is the rung that works.
       emit("--always-approve");
       permissionSummary = "always-approve (approves Bash too)";
-      warnings.push(PERMISSION_LADDER_DEGRADED_WARNING);
+      if (requestedMode) {
+        warnings.push(PERMISSION_LADDER_DEGRADED_WARNING);
+      }
     }
-  } else if (permissionMode && supports("--permission-mode")) {
-    emit("--permission-mode", permissionMode);
-    permissionSummary = `read-only (${permissionMode})`;
+  } else if (requestedMode && supports("--permission-mode")) {
+    emit("--permission-mode", requestedMode);
+    permissionSummary = `read-only (${requestedMode})`;
+    noteModeRisk(requestedMode);
   }
 
   if (readOnly) {

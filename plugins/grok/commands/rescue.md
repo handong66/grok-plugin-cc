@@ -23,7 +23,7 @@ Execution mode:
 - If neither flag is present, default to foreground.
 - `--background` and `--wait` are execution flags for Claude Code. Do not forward them to `task`, and do not treat them as part of the natural-language task text.
 - `--model` and `--effort` are runtime-selection flags. Preserve them for the forwarded `task` call, but do not treat them as part of the natural-language task text.
-- `--yolo` is a permission flag: preserve it for the forwarded `task` call, never add it yourself. Without it a write-capable run uses `--permission-mode acceptEdits` (edits, but no blanket approval of arbitrary commands).
+- `--yolo` is a permission flag: preserve it for the forwarded `task` call, never add it yourself. It is the explicit spelling of what `--write` already does (`--always-approve`); grok 1.0.3 has no working narrower rung for headless runs.
 - If the request includes `--resume`, do not ask whether to continue. The user already chose.
 - If the request includes `--fresh`, do not ask whether to continue. The user already chose.
 - Otherwise, before starting Grok, check for a resumable rescue thread from this Claude session by running:

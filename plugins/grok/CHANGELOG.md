@@ -15,8 +15,8 @@ that actually happened rather than a hypothetical.
 
 Read first if you are upgrading from 0.1.1:
 
-- `--write` no longer implies `--always-approve`; use `--yolo` when a run must
-  execute commands (see "Contract change" under Changed).
+- `--write` still means `--always-approve`. A narrower default was planned for
+  this release and withdrawn after testing it (see "Permissions" under Changed).
 - Failures now carry typed codes, and `quota_exhausted` / `auth_required` hold
   off further calls for 15 minutes.
 - The stop-time review gate no longer blocks a stop when the review itself
@@ -213,22 +213,28 @@ Read first if you are upgrading from 0.1.1:
   review finding F2)
 
 ### Changed
-- **Contract change:** `--write` no longer means `--always-approve`. A
-  write-capable run now uses `--permission-mode acceptEdits`: Grok may change
-  files, but arbitrary tool execution — Bash included, which is what
-  `--always-approve` grants — is no longer approved in advance on the plugin's
-  most-used path. `task --yolo` (or `--always-approve`) restores the old
-  behaviour and must be asked for; the rescue agent and runtime skill are
-  forbidden from adding it on their own initiative. `--permission-mode <mode>`
-  passes any grok mode through verbatim (`default`, `acceptEdits`, `auto`,
-  `dontAsk`, `bypassPermissions`, `plan`), including for read-only runs, and a
-  `permissionMode` config key sets the default. A CLI that does not declare
-  `--permission-mode` falls back to `--always-approve` with a warning rather
-  than running with no approval mechanism at all. Every job now records which
-  rung it used, shown by `/grok:status <id>` as `Permissions:` — previously
-  unknowable after the fact. Read-only runs are unchanged. If a write run needs
-  to execute commands (tests, builds) and comes back empty, that is the new
-  boundary: re-run it with `--yolo`. (SPEC G11)
+- **Permissions: `--write` still means `--always-approve`, and now says so.**
+  This release was going to narrow the write default to
+  `--permission-mode acceptEdits` — edits, but no blanket approval of arbitrary
+  Bash — on the plugin's most-used path. Testing it against grok 1.0.3 before
+  shipping showed the rung does not exist headlessly: under `acceptEdits` (and
+  under `dontAsk`) the run is cancelled at its first tool call, including a
+  plain file write, so the repository is untouched and the answer is one
+  sentence of intent classified as `cancelled_output`. Four runs, same prompt
+  and same throwaway repository: `acceptEdits` cancelled at turn 1, `dontAsk`
+  cancelled at turn 1, `--always-approve` ran the command and wrote the file,
+  `auto` ran the command and wrote the file. So a write run approves tool
+  execution, as in 0.1.1, and `--yolo` is the explicit spelling of that rather
+  than an escalation. What is new: `--permission-mode <mode>` passes any grok
+  mode through verbatim (`default`, `acceptEdits`, `auto`, `dontAsk`,
+  `bypassPermissions`, `plan`), including for read-only runs, with a warning
+  when it is one of the two modes measured to cancel headless runs; a
+  `permissionMode` config key sets a default; a CLI that does not declare
+  `--permission-mode` drops the requested mode with a warning rather than
+  running with no approval mechanism; and every job records the rung it used,
+  shown by `/grok:status <id>` as `Permissions:` — previously unknowable after
+  the fact. Read-only runs are unchanged: the edit tools are denied outright.
+  (SPEC G11, B3 review finding F2)
 - `task --model` is validated against the model list the availability probe
   already cached: an unknown name fails in milliseconds with
   `Unknown model "X". Available: … Did you mean "Y"?`, before any job record or

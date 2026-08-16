@@ -38,10 +38,12 @@ test("task --write allows edits and stores a resumable job", () => {
   assert.equal(payload.grokSessionId, "01a00943-0000-7000-8000-0000feedface");
 
   const runArgs = readRunArgs(fake);
-  // SPEC G11: --write is `--permission-mode acceptEdits` now; --always-approve
-  // (which approves Bash too) has to be asked for with --yolo.
-  assert.equal(valueAfter(runArgs, "--permission-mode"), "acceptEdits", `unexpected argv: ${runArgs}`);
-  assert.ok(!runArgs.includes("--always-approve"), `expected no --always-approve in ${runArgs}`);
+  // SPEC G11 asked for `--permission-mode acceptEdits` here, on the condition
+  // that one real write run confirmed it. It did not: on grok 1.0.3 that mode
+  // cancels a headless run at its first tool call. A write run approves tool
+  // execution, and a caller who wants a narrower rung names it. (B3 F2)
+  assert.ok(runArgs.includes("--always-approve"), `unexpected argv: ${runArgs}`);
+  assert.ok(!runArgs.includes("--permission-mode"), `unexpected argv: ${runArgs}`);
   assert.equal(sentPrompt(fake), "do the thing");
 
   // status/result read the stored job back
