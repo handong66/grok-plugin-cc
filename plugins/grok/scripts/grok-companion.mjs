@@ -131,6 +131,8 @@ const SUBCOMMAND_USAGE = {
   ]
 };
 
+const SUBCOMMANDS = Object.keys(SUBCOMMAND_USAGE);
+
 function print(text) {
   process.stdout.write(`${text}\n`);
 }
@@ -452,6 +454,15 @@ function readTaskText(flags, rest) {
     } catch (error) {
       return { error: `Could not read the prompt from stdin: ${error instanceof Error ? error.message : error}` };
     }
+  }
+  // An undeclared flag falls through to the free text, so `task --frobnicate`
+  // used to be sent to Grok as the prompt "--frobnicate". A positional list in
+  // which *everything* looks like a flag is a mistyped invocation, not a
+  // request. (SPEC GC4)
+  if (rest.length > 0 && rest.every((token) => token.startsWith("-"))) {
+    return {
+      error: `No task text provided — every argument looked like a flag (${rest.join(" ")}). Did you mean 'task --help'?`
+    };
   }
   return { text: rest.join(" ") };
 }
@@ -1299,7 +1310,19 @@ async function main() {
     case "transfer":
       return commandTransfer(tokens);
     default:
-      return commandHelp();
+      if (!subcommand || HELP_FLAGS.includes(subcommand)) {
+        return commandHelp();
+      }
+      // `doctor --json` printed the generic help and exited 0, so the caller
+      // had no way to learn that `doctor` does not exist. (SPEC GC4)
+      print(
+        [
+          `Unknown subcommand '${subcommand}'. Available: ${SUBCOMMANDS.join(", ")}.`,
+          "Run `grok-companion --help` for the full usage."
+        ].join("\n")
+      );
+      process.exitCode = 2;
+      return undefined;
   }
 }
 

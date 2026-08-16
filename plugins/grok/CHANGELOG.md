@@ -126,6 +126,13 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   review finding F2)
 
 ### Changed
+- An unknown subcommand now prints `Unknown subcommand '<x>'. Available: …` and
+  exits 2 instead of printing the generic help and exiting 0, which is how a
+  recorded `grok-companion doctor --json` call looked exactly like success. A
+  bare invocation and `--help` still print usage and exit 0. And `task` refuses
+  a positional list in which every argument looks like a flag
+  (`task --frobnicate`) with `Did you mean 'task --help'?` rather than sending
+  it to Grok as the prompt — no job record, no Grok turn. (SPEC GC4)
 - The stop-time review gate is fail-open on infrastructure failure. Only an
   explicit `BLOCK:` verdict produces `decision: "block"`; no output, a non-zero
   exit, unparsable JSON, an unrecognised first line and a timeout are all
