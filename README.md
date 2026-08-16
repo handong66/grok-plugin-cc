@@ -251,12 +251,20 @@ json`, so multi-line and quoted prompts arrive byte for byte), so it uses:
 Delegated tasks and reviews record their Grok session IDs; any run can be reopened inside Grok
 with `grok --resume <session-id>`.
 
-Job state lives in `~/.local/state/grok-plugin-cc/state`, scoped per repository, and never inside
-your checkout. It used to be located through `CLAUDE_PLUGIN_DATA`, a name every plugin exports, so
-a live job could become invisible when another plugin's hook ran last. Each store records that it
-belongs to this plugin and is refused if it does not, every job records the store it was written
-to, and `--state-dir <path>` (or `GROK_COMPANION_STATE_DIR`) points the runtime at one exact store
-when you need it.
+Job state is scoped per repository and never lives inside your checkout. Where it lives depends on
+who started the runtime: inside a Claude Code session this plugin's `SessionStart` hook exports
+`GROK_COMPANION_DATA_DIR`, and the store is `<GROK_COMPANION_DATA_DIR>/state/<repo>-<hash>`;
+without that variable — a companion call made outside a session — it falls back to
+`~/.local/state/grok-plugin-cc/state`. Never guess between the two: `/grok:setup` prints the
+resolved store as `Job store:`, and every job's `Runtime:` footer repeats it.
+
+The store used to be located through `CLAUDE_PLUGIN_DATA`, a name every plugin exports, so a live
+job could become invisible when another plugin's hook ran last. Each store now records that it
+belongs to this plugin and is refused (with a diagnostic naming whichever variable or flag
+selected it) if it does not, every job records the store it was written to, and
+`--state-dir <path>` (or `GROK_COMPANION_STATE_DIR`) points the runtime at one exact store when
+you need it. An id that is not in the searched store is looked for in the other stores on the
+machine, and `/grok:status` names the one that has it.
 
 ## Design notes (vs. the Codex plugin)
 

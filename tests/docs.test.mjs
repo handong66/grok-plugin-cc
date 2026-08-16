@@ -61,3 +61,19 @@ test("the runtime skill documents the prompt-file call shape as the supported on
   assert.match(text, /task --prompt-file/);
   assert.match(text, /Never put the prompt text itself on the command line/);
 });
+
+// SPEC M1 / G7 (§C6, doc-vs-runtime): in a normal session the SessionStart hook
+// exports GROK_COMPANION_DATA_DIR, so the per-user path is the *fallback*. A
+// README that names only the fallback sends a user hunting a lost job to the
+// one place their jobs are not.
+test("the README describes the job store the way the runtime resolves it", () => {
+  const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  const paragraph = readme
+    .split(/\n\s*\n/)
+    .find((block) => /Job state is scoped per repository/.test(block));
+  assert.ok(paragraph, "the README must still describe where job state lives");
+  assert.match(paragraph, /GROK_COMPANION_DATA_DIR/, "the hook-set root has to be named first");
+  assert.match(paragraph, /~\/\.local\/state\/grok-plugin-cc\/state/, "the fallback has to be named");
+  assert.match(paragraph, /falls back/, "the per-user path must be presented as the fallback");
+  assert.match(paragraph, /\/grok:setup/, "the README must point at the command that prints the resolved store");
+});
