@@ -27,6 +27,8 @@ const SIGNED_IN_MARKERS = /logged in|signed in/i;
 // "NotebookEdit": unsupported tool prefix`), which killed every read-only run
 // in ~170ms. Keep this set to prefixes smoke-tested against the real CLI.
 const READ_ONLY_DENY_RULES = ["Write", "Edit", "MultiEdit"];
+export const READ_ONLY_DEGRADED_WARNING =
+  "read-only enforcement degraded: this grok build does not declare `--deny`, so the run carries no explicit tool denial (it is still not auto-approved). Run /grok:setup to check the installed CLI.";
 const STDERR_TAIL_CHARS = 4000;
 
 export function resolveModelAlias(model) {
@@ -221,6 +223,7 @@ export function buildGrokArgsDetailed({
 
   const args = [];
   const flags = [];
+  const warnings = [];
   const emit = (flag, ...values) => {
     args.push(flag, ...values);
     if (!flags.includes(flag)) {
@@ -254,13 +257,21 @@ export function buildGrokArgsDetailed({
   if (alwaysApprove && !readOnly && supports("--always-approve")) {
     emit("--always-approve");
   }
-  if (readOnly && supports("--deny")) {
-    for (const rule of READ_ONLY_DENY_RULES) {
-      emit("--deny", rule);
+  if (readOnly) {
+    if (supports("--deny")) {
+      for (const rule of READ_ONLY_DENY_RULES) {
+        emit("--deny", rule);
+      }
+    } else {
+      // Every other optional flag may be dropped in silence (SPEC G1-B), but
+      // this one carries the read-only guarantee: without it the run's safety
+      // rests on grok auto-rejecting unapproved tool calls (we still withhold
+      // --always-approve) rather than on a rule we asked for. Say so.
+      warnings.push(READ_ONLY_DEGRADED_WARNING);
     }
   }
 
-  return { args, flags, omittedFlags };
+  return { args, flags, omittedFlags, warnings };
 }
 
 export function buildGrokArgs(options) {
@@ -292,7 +303,7 @@ function parseHeadlessOutput(stdout) {
 // group so `cancel` and session teardown can terminate the whole tree.
 export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
   const capabilities = options.capabilities === undefined ? getGrokCapabilities() : options.capabilities;
-  const { args, flags, omittedFlags } = buildGrokArgsDetailed({ ...options, capabilities });
+  const { args, flags, omittedFlags, warnings } = buildGrokArgsDetailed({ ...options, capabilities });
   const startedAt = Date.now();
   const logStream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : null;
 
@@ -328,6 +339,7 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
         stderrTail,
         flags,
         omittedFlags,
+        warnings,
         durationMs: Date.now() - startedAt
       });
     });
@@ -342,6 +354,7 @@ export function runGrok(options, { cwd, logFile = null, onSpawn = null } = {}) {
         stderrTail,
         flags,
         omittedFlags,
+        warnings,
         durationMs: Date.now() - startedAt
       });
     });

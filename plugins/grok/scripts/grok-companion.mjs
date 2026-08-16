@@ -120,6 +120,10 @@ async function executeJob({
     onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
   });
 
+  // Warnings raised while building the argv (e.g. a CLI that does not declare
+  // `--deny`, which degrades the read-only guarantee) are only known once the
+  // run has started, so they are merged onto the job record afterwards.
+  const allWarnings = [...warnings, ...(outcome.warnings ?? [])];
   const parsed = outcome.parsed ?? {};
   // grok reports usage errors (e.g. an invalid --reasoning-effort) as an
   // {"type":"error"} payload with exit code 0; treat those as failures.
@@ -128,7 +132,7 @@ async function executeJob({
     outcome.exitCode === 0 && typeof parsed.text === "string" && !outcome.spawnError && !grokError;
   const payload = {
     kind,
-    warnings,
+    warnings: allWarnings,
     errorMessage: grokError,
     rawOutput: parsed.text ?? outcome.stdout ?? "",
     structuredOutput: parsed.structuredOutput ?? null,
@@ -154,6 +158,7 @@ async function executeJob({
     // declare: without them a version mismatch is invisible after the fact.
     grokFlags: outcome.flags ?? [],
     omittedFlags: outcome.omittedFlags ?? [],
+    warnings: allWarnings,
     durationMs: outcome.durationMs,
     endedAt: new Date().toISOString(),
     summary: wasCancelled
@@ -234,6 +239,7 @@ async function commandTask(tokens) {
     }
   });
 
+  const emittedWarnings = payload.warnings ?? [];
   if (asJson) {
     printJson({
       ok,
@@ -241,12 +247,12 @@ async function commandTask(tokens) {
       rawOutput: payload.rawOutput,
       grokSessionId: payload.grokSessionId,
       exitCode: payload.exitCode,
-      warnings: warnings.length > 0 ? warnings : undefined,
+      warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined,
       errorMessage: payload.errorMessage ?? undefined,
       stderrTail: ok ? undefined : payload.stderrTail
     });
   } else {
-    for (const warning of warnings) {
+    for (const warning of emittedWarnings) {
       process.stderr.write(`grok-companion: ${warning}\n`);
     }
     print(payload.rendered);
@@ -316,15 +322,16 @@ async function commandReview(tokens, { adversarial }) {
     }
   });
 
+  const emittedWarnings = payload.warnings ?? [];
   if (asJson) {
     printJson({
       ok,
       review: payload.structuredOutput,
       rawOutput: payload.rawOutput,
-      warnings: warnings.length > 0 ? warnings : undefined
+      warnings: emittedWarnings.length > 0 ? emittedWarnings : undefined
     });
   } else {
-    for (const warning of warnings) {
+    for (const warning of emittedWarnings) {
       process.stderr.write(`grok-companion: ${warning}\n`);
     }
     print(payload.rendered);

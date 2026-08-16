@@ -95,6 +95,47 @@ test("the headless invocation itself is never dropped", () => {
   assert.ok(flags.includes("-p"));
 });
 
+// Every other optional flag may vanish silently, but this one is the read-only
+// guarantee. Dropping it without telling the caller would leave the guarantee
+// resting on grok's default approval behaviour, unobservably.
+test("a build that declares no --deny degrades read-only loudly, not silently", () => {
+  const capabilities = {
+    version: "grok 2.0.0-nodeny",
+    flags: parseHelpFlags(HELP_1_0_3).filter((flag) => flag !== "--deny" && flag !== "--disallowedTools")
+  };
+  const { args, omittedFlags, warnings } = buildGrokArgsDetailed({
+    prompt: "p",
+    readOnly: true,
+    capabilities
+  });
+  assert.deepEqual(valuesAfter(args, "--deny"), [], "an undeclared flag must still not be sent");
+  assert.ok(omittedFlags.includes("--deny"), `--deny should be recorded as omitted: ${omittedFlags}`);
+  assert.equal(warnings.length, 1, `expected exactly one warning, got ${JSON.stringify(warnings)}`);
+  assert.match(warnings[0], /read-only enforcement degraded/);
+  assert.ok(!args.includes("--always-approve"), "a degraded read-only run must still withhold --always-approve");
+});
+
+test("the degraded-read-only warning fires only when it is true", () => {
+  const declared = { version: "grok 1.0.3", flags: parseHelpFlags(HELP_1_0_3) };
+  const undeclared = {
+    version: "grok 2.0.0-nodeny",
+    flags: parseHelpFlags(HELP_1_0_3).filter((flag) => flag !== "--deny" && flag !== "--disallowedTools")
+  };
+  // read-only on a CLI that does declare --deny
+  assert.deepEqual(buildGrokArgsDetailed({ prompt: "p", readOnly: true, capabilities: declared }).warnings, []);
+  // write mode never asked for a deny rule in the first place
+  const write = buildGrokArgsDetailed({
+    prompt: "p",
+    readOnly: false,
+    alwaysApprove: true,
+    capabilities: undeclared
+  });
+  assert.deepEqual(write.warnings, []);
+  assert.ok(!write.omittedFlags.includes("--deny"));
+  // no probe at all: we send everything, so nothing is degraded
+  assert.deepEqual(buildGrokArgsDetailed({ prompt: "p", readOnly: true, capabilities: null }).warnings, []);
+});
+
 test("aliases count as declared", () => {
   const capabilities = { version: "x", flags: ["-p", "--output-format", "--disallowedTools", "--effort", "-r"] };
   const { args } = buildGrokArgsDetailed({

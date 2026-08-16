@@ -12,6 +12,13 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   (`omittedFlags`) are recorded on the job. The headless invocation itself
   (`-p`, `--output-format`) is never dropped, and an unparsable help text
   disables filtering entirely. (SPEC G1-B)
+- One exception to that silent omission: if the installed CLI declares no
+  `--deny` (or alias), a read-only run now also raises the warning
+  `read-only enforcement degraded: …` on the job record, on `--json` output and
+  on stderr, instead of only recording `--deny` in `omittedFlags`. Such a run
+  still withholds `--always-approve`, but its read-only guarantee would rest on
+  grok's default approval behaviour rather than on a rule we asked for, so the
+  caller is told. (SPEC G1-B, review finding F1)
 
 ### Changed
 - The job store is no longer located via `CLAUDE_PLUGIN_DATA`. That name holds

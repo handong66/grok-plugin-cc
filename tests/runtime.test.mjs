@@ -196,6 +196,43 @@ test("a flag the installed CLI does not declare is dropped and recorded on the j
   assert.ok(job.grokFlags.includes("--deny"), `flag set should be recorded: ${JSON.stringify(job.grokFlags)}`);
 });
 
+test("a CLI without --deny still runs read-only but warns that enforcement is degraded", () => {
+  // Silent omission is right for every other optional flag (SPEC G1-B); this
+  // one carries the read-only guarantee, so the caller has to hear about it.
+  const fake = makeFakeEnv({
+    extra: { GROK_FAKE_HELP_HIDE: "--deny,--disallowed-tools", GROK_FAKE_TEXT: "degraded but ran" }
+  });
+  const cwd = makeTempGitRepo();
+  const result = runCompanion(["task", "--json", "look", "around"], { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.match(payload.warnings.join(" "), /read-only enforcement degraded/);
+
+  const runArgs = readRunArgs(fake);
+  assert.deepEqual(valuesAfter(runArgs, "--deny"), [], "an undeclared flag must not be sent anyway");
+  assert.ok(!runArgs.includes("--always-approve"), "a degraded read-only run must still withhold --always-approve");
+
+  const status = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  const [job] = JSON.parse(status.stdout).jobs;
+  assert.match(job.warnings.join(" "), /read-only enforcement degraded/, "the warning must survive on the job");
+  assert.ok(job.omittedFlags.includes("--deny"), `job should record the omission: ${JSON.stringify(job)}`);
+});
+
+test("a write-mode run on the same CLI is not reported as degraded", () => {
+  const fake = makeFakeEnv({
+    extra: { GROK_FAKE_HELP_HIDE: "--deny,--disallowed-tools", GROK_FAKE_TEXT: "wrote things" }
+  });
+  const result = runCompanion(["task", "--json", "--write", "fix", "it"], {
+    env: fake.env,
+    cwd: makeTempGitRepo()
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.warnings, undefined, `write mode never asked for --deny: ${JSON.stringify(payload.warnings)}`);
+});
+
 test("the capability probe is cached per CLI version", () => {
   const fake = makeFakeEnv();
   const probeLog = path.join(fake.binDir, "probe.log");
