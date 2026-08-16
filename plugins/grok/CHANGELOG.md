@@ -6,7 +6,7 @@ Versions are plain semver and identical in `package.json`,
 `plugins/grok/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`;
 a test enforces that, and that this file names the version being shipped.
 
-## 0.2.0
+## 0.2.0 — 2026-08-16
 
 This release is the result of an audit of two months of recorded usage: 41
 surviving job records, 125 tool events and 40 session transcripts. Every entry
@@ -199,12 +199,19 @@ Read first if you are upgrading from 0.1.1:
   on stderr, instead of only recording `--deny` in `omittedFlags`. Such a run
   still withholds `--always-approve`, but its read-only guarantee would rest on
   grok's default approval behaviour rather than on a rule we asked for, so the
-  caller is told. (SPEC G1-B, review finding F1)
+  caller is told. `/grok:status <id>` shows a job's warnings and the flags the
+  installed CLI did not declare, so neither is visible only in `--json`.
+  (SPEC G1-B, review finding F1)
 - Test suite ported from the sibling `opencode-plugin-cc` repository: a root
   `package.json` with `npm test`, a fake Grok CLI fixture that reproduces the
   grok 1.0.3 command surface (including its `unsupported tool prefix` rejection),
   and unit/end-to-end coverage for `args`, `state`, `render`, `grokcli` and the
   `grok-companion` runtime. (SPEC 补充 1)
+- Continuous integration: `.github/workflows/pull-request-ci.yml` runs
+  `npm test`, `node --check` over every runtime script, and a `setup --json` on a
+  machine with no Grok CLI (so the missing-CLI diagnostic is exercised too),
+  across Ubuntu and macOS on Node 20 and 22. The release gate is no longer one
+  developer's laptop. (SPEC X8)
 - End-to-end coverage for the stop-time review gate hook itself, driven over
   stdin the way Claude Code drives it: an inconclusive auth probe runs the
   review instead of skipping it, a confirmed sign-out disables the gate without
