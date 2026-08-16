@@ -21,6 +21,9 @@
 //   GROK_FAKE_ARGS_FILE   when set, argv of the headless run is dumped there as JSON
 //   GROK_FAKE_VERSION     version string reported by `grok --version`
 //   GROK_FAKE_HELP_HIDE   comma-separated flags to omit from `grok --help`
+//   GROK_FAKE_DENY_UNSUPPORTED  comma-separated tool prefixes this build rejects
+//                         in --deny/--allow, the way grok 1.0.3 rejects
+//                         NotebookEdit
 //   GROK_FAKE_PROBE_LOG   when set, one line per `models` / `--help` probe is
 //                         appended there so tests can prove probes are cached
 
@@ -161,7 +164,13 @@ if (args[0] === "models") {
     }
     const rule = String(args[index + 1] ?? "");
     const prefix = rule.split(/[(:]/, 1)[0];
-    if (!SUPPORTED_TOOL_PREFIXES.has(prefix)) {
+    const forcedUnsupported = new Set(
+      String(process.env.GROK_FAKE_DENY_UNSUPPORTED ?? "")
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+    );
+    if (!SUPPORTED_TOOL_PREFIXES.has(prefix) || forcedUnsupported.has(prefix)) {
       fail(`Error: ${args[index]} "${rule}": unsupported tool prefix: ${prefix}`, 1);
     }
   }

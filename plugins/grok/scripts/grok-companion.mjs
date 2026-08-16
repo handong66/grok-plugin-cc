@@ -32,6 +32,7 @@ import {
   isForeignJobId,
   listJobs,
   readJobFile,
+  resolveCacheFile,
   resolveJobLogFile,
   resolveJobPromptFile,
   resolveStateDir,
@@ -58,10 +59,13 @@ const STATUS_WAIT_DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const HELP_FLAGS = ["--help", "-h"];
 const SUBCOMMAND_USAGE = {
   setup: [
-    "Usage: grok-companion setup [--json] [--enable-review-gate|--disable-review-gate]",
+    "Usage: grok-companion setup [--json] [--enable-review-gate|--disable-review-gate] [--self-test]",
     "",
     "Reports whether the Grok CLI is installed, signed in, and which model it defaults to.",
-    "Always re-probes; never reads the cached availability result."
+    "Always re-probes; never reads the cached availability result.",
+    "  --self-test  spend one real Grok turn on a bounded read-only probe that uses",
+    "               the exact flag set this runtime sends, and report which argument",
+    "               the CLI rejected if it fails"
   ],
   task: [
     "Usage: grok-companion task [options] <task text>",
@@ -619,9 +623,69 @@ async function commandReview(tokens, { adversarial }) {
   }
 }
 
-function commandSetup(tokens) {
+// One bounded, live round trip with the exact read-only flag set the runtime
+// would send. Run once on 2026-08-15 this would have surfaced the NotebookEdit
+// incompatibility that made every read-only path fail for two days, instead of
+// the user discovering it, writing a memo and bypassing the plugin. (SPEC 补充 1)
+const SELF_TEST_MARKER = "GROK_OK";
+const SELF_TEST_PROMPT = `Reply with exactly: ${SELF_TEST_MARKER}`;
+
+async function runSelfTest() {
+  const promptFile = resolveCacheFile("self-test-prompt.md");
+  fs.writeFileSync(promptFile, `${SELF_TEST_PROMPT}\n`, "utf8");
+  const outcome = await runGrok(
+    {
+      prompt: SELF_TEST_PROMPT,
+      promptFile,
+      readOnly: true,
+      alwaysApprove: false,
+      maxTurns: 1,
+      rules: loadHeadlessPreamble(ROOT_DIR) || null
+    },
+    { cwd: process.cwd() }
+  );
+  const parsed = outcome.parsed ?? {};
+  const grokError = parsed.type === "error" ? (parsed.message ?? "unknown grok error") : null;
+  const text = typeof parsed.text === "string" ? parsed.text : "";
+  const ok = outcome.exitCode === 0 && !outcome.spawnError && !grokError && text.trim().length > 0;
+  const stderrTail = String(outcome.stderrTail ?? "").trim();
+  return {
+    ok,
+    // The point of the probe is the flag set, not model obedience: a reply that
+    // does not contain the marker is reported but does not fail the test.
+    markerSeen: text.includes(SELF_TEST_MARKER),
+    reply: firstLine(text, 80),
+    flagsSent: outcome.flags ?? [],
+    omittedFlags: outcome.omittedFlags ?? [],
+    warnings: outcome.warnings ?? [],
+    durationMs: outcome.durationMs,
+    exitCode: outcome.exitCode,
+    failure: ok
+      ? null
+      : classifyFailure({
+          exitCode: outcome.exitCode,
+          spawnError: outcome.spawnError,
+          stderrTail,
+          parsedError: grokError,
+          durationMs: outcome.durationMs,
+          stopReason: parsed.stopReason ?? null,
+          emptyOutput: typeof parsed.text === "string" && text.trim().length === 0
+        }),
+    // Which argument the CLI actually objected to, quoted from its own error.
+    offendingArgument: ok ? null : (stderrTail.match(/(--[a-z][\w-]*|"[^"]+")/i)?.[1] ?? null),
+    stderrTail: ok ? null : stderrTail.split(/\r?\n/).slice(-5).join("\n") || null
+  };
+}
+
+async function commandSetup(tokens) {
   const { flags } = parseFlags(tokens, {
-    booleanFlags: ["--json", "--enable-review-gate", "--disable-review-gate", ...HELP_FLAGS]
+    booleanFlags: [
+      "--json",
+      "--enable-review-gate",
+      "--disable-review-gate",
+      "--self-test",
+      ...HELP_FLAGS
+    ]
   });
   if (wantsHelp(flags)) {
     printSubcommandHelp("setup");
@@ -660,6 +724,17 @@ function commandSetup(tokens) {
           : null
   };
 
+  // Opt-in: it is the only path in this runtime that spends a real Grok turn.
+  if (flags.has("--self-test")) {
+    report.selfTest = availability.available
+      ? await runSelfTest()
+      : { ok: false, skipped: "the grok binary was not found on PATH" };
+    if (!report.selfTest.ok) {
+      report.ok = false;
+      process.exitCode = 1;
+    }
+  }
+
   if (flags.has("--json")) {
     printJson(report);
     return;
@@ -684,6 +759,30 @@ function commandSetup(tokens) {
   lines.push(
     `Stop-time review gate: ${gateEnabled ? "enabled" : "disabled"} (toggle with /grok:setup --enable-review-gate | --disable-review-gate)`
   );
+  const selfTest = report.selfTest;
+  if (selfTest) {
+    if (selfTest.skipped) {
+      lines.push(`Self-test: skipped (${selfTest.skipped})`);
+    } else if (selfTest.ok) {
+      lines.push(
+        `Self-test: PASS in ${fmtDuration(selfTest.durationMs)} with ${selfTest.flagsSent.join(" ")}` +
+          (selfTest.markerSeen ? "" : ` (replied "${selfTest.reply}" instead of ${SELF_TEST_MARKER})`)
+      );
+    } else {
+      lines.push(
+        `Self-test: FAIL (${selfTest.failure?.code ?? "unknown"}) with ${selfTest.flagsSent.join(" ")}`
+      );
+      if (selfTest.offendingArgument) {
+        lines.push(`  The CLI objected to: ${selfTest.offendingArgument}`);
+      }
+      if (selfTest.failure?.guidance) {
+        lines.push(`  Next: ${selfTest.failure.guidance}`);
+      }
+      if (selfTest.stderrTail) {
+        lines.push("  stderr:", selfTest.stderrTail.replace(/^/gm, "  "));
+      }
+    }
+  }
   print(lines.join("\n"));
 }
 

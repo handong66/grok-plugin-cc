@@ -4,6 +4,17 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 
 ## Unreleased → 0.2.0
 
+### Added
+- `setup --self-test` spends one real Grok turn on a bounded read-only probe
+  built from the exact flag set this runtime sends (`--prompt-file`,
+  `--output-format json`, `--no-memory`, `--max-turns 1`, the read-only deny
+  rules) and reports pass/fail, the flags sent, the argument the CLI objected
+  to, the typed failure code and the stderr tail; a failing self-test makes
+  `setup` exit non-zero. Run once on 2026-08-15 it would have surfaced the
+  NotebookEdit incompatibility immediately instead of the user finding it,
+  writing a memo and bypassing the plugin. Plain `setup` still spends no Grok
+  turn. (SPEC 补充 1)
+
 ### Changed
 - The rescue forwarder is no longer told to return nothing when the call fails.
   That rule cost 9 of 28 rescue handoffs their answer — several while the job

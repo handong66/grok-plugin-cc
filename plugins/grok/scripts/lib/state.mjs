@@ -44,6 +44,14 @@ export function resolveStateRoot() {
   return pluginDataDir ? path.join(pluginDataDir, "state") : fallbackStateRoot();
 }
 
+// Machine-wide scratch/cache files (probe results, the self-test prompt) live
+// next to each other at the state root, not inside a workspace store.
+export function resolveCacheFile(name) {
+  const root = resolveStateRoot();
+  fs.mkdirSync(root, { recursive: true });
+  return path.join(root, name);
+}
+
 export function readCacheFile(name) {
   try {
     return JSON.parse(fs.readFileSync(path.join(resolveStateRoot(), name), "utf8"));
