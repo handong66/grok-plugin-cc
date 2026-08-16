@@ -6,3 +6,7 @@ export const TRANSCRIPT_PATH_ENV = "GROK_COMPANION_TRANSCRIPT_PATH";
 // commands must read the namespaced variable instead.
 export const DATA_DIR_ENV = "GROK_COMPANION_DATA_DIR";
 export const PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
+// Escape hatch for the diagnosis case the 2026-07-21 dead end needed: point the
+// runtime at one exact job store (also settable with `--state-dir <path>`).
+// Unlike DATA_DIR_ENV this is not a root — it *is* the workspace store.
+export const STATE_DIR_ENV = "GROK_COMPANION_STATE_DIR";

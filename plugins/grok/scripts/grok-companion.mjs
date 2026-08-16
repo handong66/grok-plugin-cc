@@ -14,6 +14,7 @@ import { getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
+  describePrompt,
   fmtDuration,
   firstLine,
   renderJobDetail,
@@ -22,7 +23,7 @@ import {
   renderTaskFailure,
   renderTaskOutput
 } from "./lib/render.mjs";
-import { SESSION_ID_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
+import { SESSION_ID_ENV, STATE_DIR_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
   findJob,
   generateJobId,
@@ -195,8 +196,9 @@ async function executeJob({
     sessionId: claudeSessionId(),
     model,
     effort,
-    promptPreview: firstLine(promptPreview, 160),
+    promptPreview: describePrompt(promptPreview, 160),
     logFile,
+    stateDir: resolveStateDir(cwd),
     warnings,
     startedAt: new Date().toISOString()
   });
@@ -899,6 +901,9 @@ function commandHelp() {
       "  task-resume-candidate [--json]",
       "  transfer [--source <claude-jsonl>]",
       "",
+      "Global:",
+      "  --state-dir <path>  read and write this exact job store (also GROK_COMPANION_STATE_DIR)",
+      "",
       "Run `<subcommand> --help` for the full option list of any subcommand."
     ].join("\n")
   );
@@ -910,6 +915,19 @@ async function main() {
   // programmatic callers (like the stop gate) pass pre-split argv whose
   // elements — especially multi-line prompts — must stay verbatim.
   const tokens = restArgv.length > 1 ? restArgv : tokenize(restArgv[0] ?? "");
+  // Global, so `--state-dir` works in front of any subcommand and never reaches
+  // a subcommand parser as free text. (SPEC G7)
+  const stateDirIndex = tokens.indexOf("--state-dir");
+  if (stateDirIndex !== -1) {
+    const value = tokens[stateDirIndex + 1];
+    if (!value || value.startsWith("--")) {
+      print("--state-dir requires a path.");
+      process.exitCode = 1;
+      return;
+    }
+    process.env[STATE_DIR_ENV] = value;
+    tokens.splice(stateDirIndex, 2);
+  }
 
   switch (subcommand) {
     case "setup":

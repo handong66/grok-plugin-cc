@@ -60,19 +60,32 @@ test("pruning a job removes its prompt file along with payload and log", () => {
   fs.writeFileSync(promptFile, "prompt body", "utf8");
   assert.ok(fs.existsSync(promptFile));
 
-  updateState(pruneCwd, (state) => {
-    for (let index = 0; index < 50; index += 1) {
-      state.jobs.unshift({
-        id: `grok-task-newer-${index}`,
-        kind: "task",
-        status: "completed",
-        updatedAt: new Date(Date.now() + 1000 + index).toISOString()
-      });
-    }
-  });
+  // SPEC G7 item 5: eviction must not be silent.
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  let notices = "";
+  process.stderr.write = (chunk, ...rest) => {
+    notices += String(chunk);
+    return originalWrite(chunk, ...rest);
+  };
+  try {
+    updateState(pruneCwd, (state) => {
+      for (let index = 0; index < 50; index += 1) {
+        state.jobs.unshift({
+          id: `grok-task-newer-${index}`,
+          kind: "task",
+          status: "completed",
+          updatedAt: new Date(Date.now() + 1000 + index).toISOString()
+        });
+      }
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
 
   assert.equal(findJob(pruneCwd, "grok-task-oldest"), null, "the oldest job should have been pruned");
   assert.equal(fs.existsSync(promptFile), false, "its prompt file must be reclaimed with it");
+  assert.match(notices, /pruned 1 job/);
+  assert.match(notices, /grok-task-oldest/);
 });
 
 test("config round-trips", () => {

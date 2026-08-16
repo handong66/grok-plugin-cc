@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { DATA_DIR_ENV } from "./session-env.mjs";
+import { DATA_DIR_ENV, STATE_DIR_ENV } from "./session-env.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 const STATE_VERSION = 1;
@@ -65,6 +65,14 @@ export function writeCacheFile(name, payload) {
 }
 
 export function resolveStateDir(cwd) {
+  // An explicit store wins over any derivation: this is the escape hatch for
+  // "the job is somewhere else and I know where" (SPEC G7). It names the
+  // workspace store itself, not a root, so no slug is appended.
+  const pinned = process.env[STATE_DIR_ENV];
+  if (pinned) {
+    return path.resolve(pinned);
+  }
+
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   let canonicalWorkspaceRoot = workspaceRoot;
   try {
@@ -152,6 +160,7 @@ export function saveState(cwd, state) {
   };
 
   const retainedIds = new Set(nextJobs.map((job) => job.id));
+  const evicted = [];
   for (const job of previousJobs) {
     if (retainedIds.has(job.id)) {
       continue;
@@ -159,6 +168,15 @@ export function saveState(cwd, state) {
     removeFileIfExists(resolveJobFile(cwd, job.id));
     removeFileIfExists(resolveJobPromptFile(cwd, job.id));
     removeFileIfExists(job.logFile);
+    evicted.push(job.id);
+  }
+  // Deleting a job's payload, prompt and log in silence is how a job that
+  // "existed yesterday" becomes unexplainable. Say it on stderr, which never
+  // pollutes a --json envelope. (SPEC G7)
+  if (evicted.length > 0) {
+    process.stderr.write(
+      `grok-companion: pruned ${evicted.length} job${evicted.length === 1 ? "" : "s"} past the ${MAX_JOBS}-job cap: ${evicted.join(", ")}\n`
+    );
   }
 
   fs.writeFileSync(resolveStateFile(cwd), `${JSON.stringify(nextState, null, 2)}\n`, "utf8");

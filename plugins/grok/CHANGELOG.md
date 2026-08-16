@@ -4,7 +4,21 @@ All notable changes to the Grok Claude Code plugin are recorded here.
 
 ## Unreleased → 0.2.0
 
+### Added
+- `--state-dir <path>` (and `GROK_COMPANION_STATE_DIR`) pin the runtime to one
+  exact job store, in front of any subcommand. This is the escape hatch the
+  2026-07-21 `No job found` dead end needed: the job was on disk, in a store the
+  caller could not address. (SPEC G7)
+- Job records carry the `stateDir` they were written to, so the store is
+  recoverable from the record itself. (SPEC G7)
+
 ### Changed
+- Job previews are built by `describePrompt()`, which skips tag, fence and rule
+  lines and returns real content (the prompting skill mandates XML-tagged
+  prompts, so 9 of 41 recorded jobs previewed as the literal `<task>`). It
+  falls back to the old first-line behaviour and can never throw. (SPEC G7)
+- Pruning past the 50-job cap now reports the evicted ids on stderr instead of
+  deleting payload, prompt and log in silence. (SPEC G7)
 - A job is `completed` only when Grok actually finished and said something:
   exit 0, no spawn error, no error payload, a non-empty final answer, and a
   stop reason outside the known-bad set (`max_turns`, `cancelled`). Empty

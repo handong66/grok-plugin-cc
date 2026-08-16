@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  describePrompt,
   fmtDuration,
   firstLine,
   renderJobList,
@@ -70,4 +71,44 @@ test("format helpers behave", () => {
   assert.equal(fmtDuration(2_000), "2s");
   assert.equal(fmtDuration(Number.NaN), "-");
   assert.equal(firstLine("one\ntwo"), "one");
+});
+
+// SPEC G7: 9 of 41 recorded jobs had the literal preview `<task>`, because the
+// preview was the first line and the prompting skill mandates XML-tagged
+// prompts. Those 9 were unidentifiable in /grok:status and in the resume
+// prompt.
+test("describePrompt skips tag and fence lines and shows real content", () => {
+  const xmlPrompt = [
+    "<task>",
+    "",
+    "```",
+    "Find why the availability probe reports a false negative after login.",
+    "```",
+    "</task>"
+  ].join("\n");
+  const described = describePrompt(xmlPrompt);
+  assert.match(described, /availability probe/);
+  assert.ok(!described.startsWith("<task>"), `preview must not be the tag: ${described}`);
+});
+
+test("describePrompt keeps content that shares a line with its tag", () => {
+  assert.match(describePrompt("<task>Fix the flaky test</task>"), /Fix the flaky test/);
+});
+
+test("describePrompt falls back to the first line when there is no prose", () => {
+  assert.equal(describePrompt("<task>\n</task>"), "<task>");
+  assert.equal(describePrompt(""), "");
+});
+
+test("describePrompt never throws, whatever it is handed", () => {
+  for (const input of [null, undefined, 42, { toString: null }, ["a", "b"]]) {
+    assert.doesNotThrow(() => describePrompt(input));
+  }
+});
+
+test("describePrompt caps the preview and marks the truncation", () => {
+  const long = `<task>\n${"word ".repeat(200)}\n</task>`;
+  const described = describePrompt(long);
+  assert.ok(described.length <= 121, `preview was ${described.length} chars`);
+  assert.match(described, /…$/);
 });

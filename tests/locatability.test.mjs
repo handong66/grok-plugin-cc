@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+
+import { makeFakeEnv, makeTempDir, makeTempGitRepo, runCompanion } from "./helpers.mjs";
+
+// SPEC G7: the job store location has to be visible and overridable, and a job
+// has to be identifiable from its preview. The 2026-07-21 dead end was a caller
+// searching the wrong store for a job that was on disk the whole time.
+test("an XML-tagged prompt is identifiable in the job list", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "done" } });
+  const cwd = makeTempGitRepo();
+  const promptPath = path.join(cwd, "prompt.md");
+  fs.writeFileSync(
+    promptPath,
+    "<task>\nInvestigate the false negative in the auth probe.\n</task>\n",
+    "utf8"
+  );
+
+  const run = runCompanion(["task", "--json", "--prompt-file", promptPath], { env: fake.env, cwd });
+  assert.equal(run.status, 0, run.stderr);
+  const { jobId } = JSON.parse(run.stdout);
+
+  const status = runCompanion(["status", "--json", jobId], { env: fake.env, cwd });
+  const { job } = JSON.parse(status.stdout);
+  assert.match(job.promptPreview, /false negative in the auth probe/);
+  assert.notEqual(job.promptPreview, "<task>", "the preview must not be the bare opening tag");
+
+  const detail = runCompanion(["status", jobId], { env: fake.env, cwd });
+  assert.match(detail.stdout, /Prompt: Investigate the false negative/);
+
+  // The same preview is what the resume prompt offers the user.
+  const candidate = runCompanion(["task-resume-candidate"], { env: fake.env, cwd });
+  assert.match(candidate.stdout, /false negative in the auth probe/);
+});
+
+test("each job records the store it was written to", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const run = runCompanion(["task", "--json", "where", "am", "i"], { env: fake.env, cwd });
+  const { jobId } = JSON.parse(run.stdout);
+  const status = runCompanion(["status", "--json", jobId], { env: fake.env, cwd });
+  const { job } = JSON.parse(status.stdout);
+  assert.ok(job.stateDir.startsWith(fake.stateDir), `job should record its store, got ${job.stateDir}`);
+  assert.ok(fs.existsSync(path.join(job.stateDir, "state.json")));
+});
+
+test("--state-dir pins the store and status finds the job there", () => {
+  const fake = makeFakeEnv({ extra: { GROK_FAKE_TEXT: "pinned" } });
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-pinned-store");
+
+  const run = runCompanion(["task", "--json", "--state-dir", pinned, "pin", "me"], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const { jobId } = JSON.parse(run.stdout);
+  assert.ok(fs.existsSync(path.join(pinned, "state.json")), "the pinned store must hold the state file");
+
+  // Without the override the same repository has no such job…
+  const unpinned = runCompanion(["status", "--json", "--all"], { env: fake.env, cwd });
+  assert.deepEqual(JSON.parse(unpinned.stdout).jobs, []);
+
+  // …and with it, the job is found again.
+  const pinnedStatus = runCompanion(["status", "--json", "--all", "--state-dir", pinned], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(JSON.parse(pinnedStatus.stdout).jobs[0].id, jobId);
+});
+
+test("GROK_COMPANION_STATE_DIR does the same without a flag", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const pinned = makeTempDir("grok-env-store");
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: pinned };
+
+  assert.equal(runCompanion(["task", "--json", "env", "pin"], { env, cwd }).status, 0);
+  assert.ok(fs.existsSync(path.join(pinned, "state.json")));
+  const report = JSON.parse(runCompanion(["setup", "--json"], { env, cwd }).stdout);
+  assert.equal(report.stateDir, pinned, "setup must report the store actually in use");
+});

@@ -14,7 +14,49 @@ export function fmtDuration(ms) {
 
 export function firstLine(text, maxLength = 120) {
   const line = String(text ?? "").split(/\r?\n/, 1)[0].trim();
-  return line.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
+  return truncate(line, maxLength);
+}
+
+// Structural lines carry no information about *this* job: the prompting skill
+// mandates XML-tagged prompts, so 9 of 41 recorded jobs had the literal preview
+// `<task>` and could not be told apart in /grok:status or in the resume prompt.
+const STRUCTURAL_LINE = /^(?:<\/?[A-Za-z][\w:.-]*(?:\s[^<>]*)?\/?>|```.*|~~~.*|[-=*_#]{2,}|#{1,6})$/;
+
+// Never throws: a preview must not be able to fail a run. (SPEC G7)
+export function describePrompt(text, maxLength = 120) {
+  try {
+    const source = typeof text === "string" ? text : String(text ?? "");
+    const parts = [];
+    for (const rawLine of source.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || STRUCTURAL_LINE.test(line)) {
+        continue;
+      }
+      // Content sharing a line with its tags keeps the content.
+      const stripped = line.replace(/<\/?[A-Za-z][\w:.-]*(?:\s[^<>]*)?\/?>/g, " ").replace(/\s+/g, " ").trim();
+      if (!stripped) {
+        continue;
+      }
+      parts.push(stripped);
+      if (parts.join(" ").length >= maxLength) {
+        break;
+      }
+    }
+    const described = parts.join(" ").trim();
+    return described ? truncate(described, maxLength) : firstLine(source, maxLength);
+  } catch {
+    // Even the fallback must not be able to throw (an exotic object can make
+    // String() itself fail), so it degrades to no preview at all.
+    try {
+      return firstLine(text, maxLength);
+    } catch {
+      return "";
+    }
+  }
+}
+
+function truncate(text, maxLength) {
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
 }
 
 function footer(job) {
