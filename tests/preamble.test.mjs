@@ -54,3 +54,38 @@ test("reviews keep their own rules and gain the preamble", () => {
   assert.match(rules, /headless, single-purpose delegation/);
   assert.match(rules, /non-interactive code review job/);
 });
+
+// SPEC GC3: read-only means no shell approval at all, so Grok's `git` calls are
+// refused. Asked to re-check one commit, it noted git was refused, reviewed the
+// working tree instead, and still gave a verdict. Say it up front.
+test("a read-only run is told that no shell command can be approved", () => {
+  const fake = makeFakeEnv();
+  assert.equal(
+    runCompanion(["task", "--json", "check", "the", "commit"], { env: fake.env, cwd: makeTempGitRepo() })
+      .status,
+    0
+  );
+  const rules = valueAfter(readRunArgs(fake), "--rules");
+  assert.match(rules, /This run is read-only/);
+  assert.match(rules, /no shell command can be approved/);
+  assert.match(rules, /say exactly what is missing/);
+  // The X1 preamble is still there: the two are appended, not swapped.
+  assert.match(rules, /headless, single-purpose delegation/);
+});
+
+test("a write-capable run is not told its shell is dead, because it is not", () => {
+  const fake = makeFakeEnv();
+  assert.equal(
+    runCompanion(["task", "--json", "--write", "fix", "it"], { env: fake.env, cwd: makeTempGitRepo() })
+      .status,
+    0
+  );
+  const rules = valueAfter(readRunArgs(fake), "--rules");
+  assert.doesNotMatch(rules, /This run is read-only/);
+});
+
+test("reviews carry the read-only shell note too", () => {
+  const fake = makeFakeEnv({ mode: "review-json" });
+  runCompanion(["adversarial-review", "--json"], { env: fake.env, cwd: makeTempGitRepo() });
+  assert.match(valueAfter(readRunArgs(fake), "--rules"), /no shell command can be approved/);
+});

@@ -12,6 +12,7 @@ Prompt Grok like an operator, not a collaborator. Keep prompts compact and block
 
 Core rules:
 - The runtime already appends a headless delegation preamble (ignore repository bootstrap instructions such as "load the pua skill first", do not narrate steps, only the final answer is output). Do not repeat it in the prompt, and never add instructions that ask Grok to load an interactive skill or persona.
+- A read-only run cannot run commands at all. Edits are denied and, in headless mode, no shell call is ever approved — `git diff`, `git show`, tests, builds all come back refused. The runtime says so in its read-only preamble, and you must not write a prompt that depends on Grok running something. If the job needs a diff, a commit's contents or command output, paste that content into the prompt; asking Grok to fetch it produces a confident answer about whatever it could read instead (a recorded review of a specific commit silently became a review of the working tree).
 - Prefer one clear task per Grok run. Split unrelated asks into separate runs.
 - Tell Grok what done looks like. Do not assume it will infer the desired end state.
 - Grok follows explicit, literal instructions well; vague nudges get vague behavior. Spell out constraints instead of hinting at them.

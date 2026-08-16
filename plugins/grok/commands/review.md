@@ -37,6 +37,7 @@ Argument handling:
 - Do not add extra review instructions or rewrite the user's intent.
 - The companion script parses `--wait` and `--background`, but Claude Code's `Bash(..., run_in_background: true)` is what actually detaches the run.
 - `/grok:review` does not support staged-only review, unstaged-only review, or extra focus text.
+- The companion collects the diff locally and inlines it, which is the only way Grok can see it: the review runs read-only, so Grok's own `git` calls are refused in headless mode. If you ever need a review of something this command does not collect — another commit, a stash, a remote branch — put that diff into the prompt yourself via `task`; do not ask Grok to fetch it.
 - If the user needs custom review instructions or more adversarial framing, they should use `/grok:adversarial-review`.
 
 Foreground flow:

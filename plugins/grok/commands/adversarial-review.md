@@ -40,6 +40,7 @@ Argument handling:
 - Do not weaken the adversarial framing or rewrite the user's focus text.
 - The companion script parses `--wait` and `--background`, but Claude Code's `Bash(..., run_in_background: true)` is what actually detaches the run.
 - `/grok:adversarial-review` uses the same review target selection as `/grok:review`.
+- The diff is collected locally and inlined, which is the only way Grok can see it: the review runs read-only, so Grok's own `git` calls are refused in headless mode. A review of anything this command does not collect must have its diff pasted into a `task` prompt instead.
 - It supports working-tree review, branch review, and `--base <ref>`.
 - It does not support `--scope staged` or `--scope unstaged`.
 - Unlike `/grok:review`, it can still take extra focus text after the flags.

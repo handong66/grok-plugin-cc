@@ -13,7 +13,12 @@ import { collectReviewInput } from "./lib/git.mjs";
 import { DEFAULT_RUN_TIMEOUT_MS, getGrokAvailability, runGrok } from "./lib/grokcli.mjs";
 import { terminateProcessTree } from "./lib/process.mjs";
 import { splitFinalOutput } from "./lib/output.mjs";
-import { loadHeadlessPreamble, loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
+import {
+  loadHeadlessPreamble,
+  loadPromptTemplate,
+  loadReadOnlyPreamble,
+  interpolateTemplate
+} from "./lib/prompts.mjs";
 import {
   describePrompt,
   fmtAge,
@@ -618,9 +623,15 @@ async function commandTask(tokens) {
       effort: flags.get("--effort") ?? null,
       maxTurns: flags.get("--max-turns") ?? null,
       jsonSchema,
-      // SPEC X1: sent as `grok --rules` (appended to the system prompt) so the
-      // caller's prompt reaches Grok untouched.
-      rules: flags.has("--no-preamble") ? null : loadHeadlessPreamble(ROOT_DIR) || null,
+      // SPEC X1/GC3: sent as `grok --rules` (appended to the system prompt) so
+      // the caller's prompt reaches Grok untouched. A read-only run also says
+      // that no shell command can be approved, so a missing diff is reported
+      // rather than silently replaced by whatever the tree happens to hold.
+      rules: flags.has("--no-preamble")
+        ? null
+        : [loadHeadlessPreamble(ROOT_DIR), readOnly ? loadReadOnlyPreamble(ROOT_DIR) : null]
+            .filter(Boolean)
+            .join("\n\n") || null,
       resumeSessionId,
       readOnly,
       alwaysApprove: !readOnly
@@ -722,7 +733,9 @@ async function commandReview(tokens, { adversarial }) {
       prompt,
       readOnly: true,
       verbatim: true,
-      rules: [loadHeadlessPreamble(ROOT_DIR), REVIEW_RULES].filter(Boolean).join("\n"),
+      rules: [loadHeadlessPreamble(ROOT_DIR), loadReadOnlyPreamble(ROOT_DIR), REVIEW_RULES]
+        .filter(Boolean)
+        .join("\n\n"),
       jsonSchema: loadReviewSchema()
     }
   });
@@ -767,7 +780,9 @@ async function runSelfTest() {
       readOnly: true,
       alwaysApprove: false,
       maxTurns: 1,
-      rules: loadHeadlessPreamble(ROOT_DIR) || null
+      rules:
+        [loadHeadlessPreamble(ROOT_DIR), loadReadOnlyPreamble(ROOT_DIR)].filter(Boolean).join("\n\n") ||
+        null
     },
     { cwd: process.cwd() }
   );

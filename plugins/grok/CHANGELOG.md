@@ -29,6 +29,14 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   NotebookEdit incompatibility immediately instead of the user finding it,
   writing a memo and bypassing the plugin. Plain `setup` still spends no Grok
   turn. (SPEC 补充 1)
+- Read-only runs now say so in their rules: edits are denied and, in headless
+  mode, no shell command is ever approved — `git diff`, `git show`, tests and
+  builds all come back refused. Asked to re-check a specific commit, Grok noted
+  that git was refused, reviewed the working tree instead, and gave a verdict
+  anyway. The preamble tells it to name what is missing and stop instead. The
+  review commands and the prompting skill say the matching thing: a review of
+  anything the runtime does not collect must have its diff pasted into the
+  prompt. (SPEC GC3)
 - Review verdicts now carry evidence. `review` / `adversarial-review` report
   `resultComplete` and an `evidence` object (`turnsUsed`, `evidenceLevel`,
   `toolCallCount`), and a verdict produced in a single turn — no tool round
