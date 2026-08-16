@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(TESTS_DIR, "..");
 export const COMPANION = path.join(REPO_ROOT, "plugins", "grok", "scripts", "grok-companion.mjs");
+export const STOP_GATE_HOOK = path.join(
+  REPO_ROOT,
+  "plugins",
+  "grok",
+  "scripts",
+  "stop-review-gate-hook.mjs"
+);
 const FIXTURE = path.join(TESTS_DIR, "fake-grok-fixture.mjs");
 
 export function makeTempDir(prefix) {
@@ -52,6 +59,18 @@ export function runCompanion(args, { env, cwd }) {
     env,
     encoding: "utf8",
     timeout: 60_000
+  });
+}
+
+// Drives the Stop hook the way Claude Code does: one JSON object on stdin, and
+// at most one JSON decision object on stdout.
+export function runStopGateHook(input, { env, cwd }) {
+  return spawnSync(process.execPath, [STOP_GATE_HOOK], {
+    cwd,
+    env,
+    input: JSON.stringify(input),
+    encoding: "utf8",
+    timeout: 120_000
   });
 }
 

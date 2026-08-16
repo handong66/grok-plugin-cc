@@ -55,3 +55,9 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   grok 1.0.3 command surface (including its `unsupported tool prefix` rejection),
   and unit/end-to-end coverage for `args`, `state`, `render`, `grokcli` and the
   `grok-companion` runtime. (SPEC 补充 1)
+- End-to-end coverage for the stop-time review gate hook itself, driven over
+  stdin the way Claude Code drives it: an inconclusive auth probe runs the
+  review instead of skipping it, a confirmed sign-out disables the gate without
+  blocking the stop, a disabled gate costs no probe, and an unreadable job store
+  degrades instead of surfacing a stack trace or a block. (SPEC 补充 1 / G3,
+  review finding F2)
