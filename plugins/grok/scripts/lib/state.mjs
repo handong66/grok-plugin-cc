@@ -115,11 +115,55 @@ export function clearFailureCooldown() {
   }
 }
 
-export function resolveStateDir(cwd) {
+// `--state-dir` exports STATE_DIR_ENV so child processes inherit the pin, which
+// means the environment alone can no longer say which of the two the caller
+// actually used. Diagnostics that name the wrong knob send people to fix a
+// variable they never set, so the flag records itself here. (SPEC G7)
+let pinnedStateDirSource = null;
+
+export function pinStateDir(dir, source = "--state-dir") {
+  process.env[STATE_DIR_ENV] = dir;
+  pinnedStateDirSource = source;
+}
+
+// Which mechanism decided the store in play, in the order resolveStateDir
+// consults them, plus how to undo it.
+export function describeStateSelection() {
+  const pinned = process.env[STATE_DIR_ENV];
+  if (pinned) {
+    const mechanism = pinnedStateDirSource ?? STATE_DIR_ENV;
+    return {
+      mechanism,
+      isFlag: Boolean(pinnedStateDirSource),
+      kind: "store",
+      value: path.resolve(pinned),
+      undo: pinnedStateDirSource ? `Drop ${mechanism}` : `Unset ${mechanism}`
+    };
+  }
+  const dataDir = process.env[DATA_DIR_ENV];
+  if (dataDir) {
+    return {
+      mechanism: DATA_DIR_ENV,
+      isFlag: false,
+      kind: "root",
+      value: path.join(dataDir, "state"),
+      undo: `Unset or fix ${DATA_DIR_ENV}`
+    };
+  }
+  return {
+    mechanism: "the default per-user store root",
+    isFlag: false,
+    kind: "root",
+    value: fallbackStateRoot(),
+    undo: null
+  };
+}
+
+export function resolveStateDir(cwd, { ignorePin = false, ignoreDataDir = false } = {}) {
   // An explicit store wins over any derivation: this is the escape hatch for
   // "the job is somewhere else and I know where" (SPEC G7). It names the
   // workspace store itself, not a root, so no slug is appended.
-  const pinned = process.env[STATE_DIR_ENV];
+  const pinned = ignorePin ? null : process.env[STATE_DIR_ENV];
   if (pinned) {
     return path.resolve(pinned);
   }
@@ -135,7 +179,8 @@ export function resolveStateDir(cwd) {
   const slugSource = path.basename(workspaceRoot) || "workspace";
   const slug = slugSource.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";
   const hash = createHash("sha256").update(canonicalWorkspaceRoot).digest("hex").slice(0, 16);
-  return path.join(resolveStateRoot(), `${slug}-${hash}`);
+  const root = ignoreDataDir ? fallbackStateRoot() : resolveStateRoot();
+  return path.join(root, `${slug}-${hash}`);
 }
 
 export function resolveStateFile(cwd) {
@@ -148,6 +193,38 @@ export function resolveJobsDir(cwd) {
 
 export function ensureStateDir(cwd) {
   fs.mkdirSync(resolveJobsDir(cwd), { recursive: true });
+}
+
+// Typed so every user-facing command can turn it into a diagnostic instead of
+// letting it reach the top-level handler as a Node stack trace: pointing
+// `--state-dir` at a sibling plugin's store is the *expected* next move after
+// `No job found` says "check that companion instead". (SPEC G7)
+export const FOREIGN_STORE_CODE = "foreign_state_store";
+
+export class ForeignStateStoreError extends Error {
+  constructor({ stateFile, owner, cwd }) {
+    super(`Refusing to use ${stateFile}: it belongs to ${owner}, not ${STATE_OWNER}.`);
+    this.name = "ForeignStateStoreError";
+    this.code = FOREIGN_STORE_CODE;
+    this.stateFile = stateFile;
+    this.foreignOwner = owner;
+    const selection = describeStateSelection();
+    this.selection = selection;
+    // Name the mechanism that actually chose this store, and say what the
+    // caller gets back by undoing it.
+    const chose =
+      selection.kind === "store"
+        ? `That store was selected by ${selection.mechanism} (${selection.value}).`
+        : `That store was derived from ${selection.mechanism} (store root ${selection.value}).`;
+    const withoutIt =
+      selection.kind === "store"
+        ? resolveStateDir(cwd, { ignorePin: true })
+        : resolveStateDir(cwd, { ignorePin: true, ignoreDataDir: true });
+    const next = selection.undo
+      ? `Next: ${selection.undo} to use ${withoutIt} again, or point it at a ${STATE_OWNER} store.`
+      : `Next: move ${path.dirname(stateFile)} aside, or pass --state-dir <path> to name a ${STATE_OWNER} store.`;
+    this.guidance = [chose, next, `Jobs owned by ${owner} are that plugin's companion to answer.`];
+  }
 }
 
 export function loadState(cwd) {
@@ -166,10 +243,7 @@ export function loadState(cwd) {
   // A store written by another plugin must never be read as ours, let alone
   // pruned by our MAX_JOBS rule. Stores predating the owner field are adopted.
   if (parsed.owner && parsed.owner !== STATE_OWNER) {
-    throw new Error(
-      `Refusing to use ${stateFile}: it belongs to ${parsed.owner}, not ${STATE_OWNER}. ` +
-        `Unset or fix ${DATA_DIR_ENV} (it currently resolves to ${resolveStateRoot()}).`
-    );
+    throw new ForeignStateStoreError({ stateFile, owner: parsed.owner, cwd });
   }
 
   return {
@@ -303,6 +377,100 @@ export function listJobs(cwd) {
 
 export function findJob(cwd, jobId) {
   return listJobs(cwd).find((job) => job.id === jobId) ?? null;
+}
+
+// --- Sibling-store lookup (SPEC G7 item 1) -----------------------------------
+// "No job found" is only a dead end when nobody says where the job *is*. The
+// 2026-07-21 incident searched an empty store while the job sat on disk in
+// another one, so a miss also scans the roots a companion (ours, or a sibling
+// plugin's) could have written to and reports the store that has the id.
+
+const MAX_SCANNED_STORES = 200;
+// Job ids are generated from [a-z0-9-]; anything else is a caller's typo and
+// must never be joined onto a path.
+const SAFE_JOB_ID = /^[A-Za-z0-9._-]+$/;
+
+function listDirSafe(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+export function candidateStateRoots() {
+  const home = os.homedir();
+  const roots = [resolveStateRoot(), fallbackStateRoot()];
+  // `<plugin data>/state` for every installed plugin, and `<xdg state>/state`
+  // for every plugin using the per-user fallback — the two shapes this family
+  // of companions writes.
+  for (const parent of [path.join(home, ".claude", "plugins", "data"), path.join(home, ".local", "state")]) {
+    for (const entry of listDirSafe(parent)) {
+      if (entry.isDirectory()) {
+        roots.push(path.join(parent, entry.name, "state"));
+      }
+    }
+  }
+  return [...new Set(roots.map((root) => path.resolve(root)))];
+}
+
+// Read-only, best effort, and deliberately not owner-checked: the whole point
+// is to find a job that lives in somebody else's store. Only ids, status and
+// paths are read out — never prompts or answers.
+function lookUpJobInStore(storeDir, jobId) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(storeDir, STATE_FILE_NAME), "utf8"));
+    const job = Array.isArray(parsed.jobs) ? parsed.jobs.find((entry) => entry?.id === jobId) : null;
+    if (job) {
+      return {
+        store: storeDir,
+        owner: typeof parsed.owner === "string" ? parsed.owner : null,
+        status: job.status ?? null,
+        updatedAt: job.endedAt ?? job.updatedAt ?? null,
+        payloadOnly: false
+      };
+    }
+  } catch {
+    // Not a store, unreadable, or written by something else entirely.
+  }
+  try {
+    if (fs.existsSync(path.join(storeDir, JOBS_DIR_NAME, `${jobId}.json`))) {
+      return { store: storeDir, owner: null, status: null, updatedAt: null, payloadOnly: true };
+    }
+  } catch {
+    // Same.
+  }
+  return null;
+}
+
+export function findJobInOtherStores(jobId, { exclude = [], maxStores = MAX_SCANNED_STORES } = {}) {
+  const result = { found: [], scanned: 0, truncated: false };
+  if (!jobId || !SAFE_JOB_ID.test(jobId)) {
+    return result;
+  }
+  const skip = new Set(exclude.filter(Boolean).map((dir) => path.resolve(dir)));
+  for (const root of candidateStateRoots()) {
+    for (const entry of listDirSafe(root)) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const store = path.join(root, entry.name);
+      if (skip.has(store)) {
+        continue;
+      }
+      if (result.scanned >= maxStores) {
+        result.truncated = true;
+        return result;
+      }
+      result.scanned += 1;
+      skip.add(store);
+      const hit = lookUpJobInStore(store, jobId);
+      if (hit) {
+        result.found.push(hit);
+      }
+    }
+  }
+  return result;
 }
 
 // A worker that is killed (the 120s Bash wall, a reboot, `kill -9`) leaves its

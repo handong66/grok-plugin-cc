@@ -335,6 +335,22 @@ Read first if you are upgrading from 0.1.1:
   `status` / `result` / `cancel` now answer a missing id with the store they
   searched, its job count, the most recent ids, and a note when the id lacks the
   `grok-` prefix. (SPEC M1 / GC2)
+- A missing id is also looked for in the other job stores on the machine —
+  `~/.claude/plugins/data/*/state/*` and `~/.local/state/*/state/*` — and the
+  store that actually holds it is named, with `Re-run with --state-dir <store>`
+  when it is one of ours and "ask that plugin's companion" when it is not. The
+  2026-07-21 dead end searched an empty store while the job sat on disk in
+  another one. When the id is in none of them, the number of stores scanned is
+  reported rather than left silent. (SPEC G7)
+- A job store owned by another plugin is refused with a diagnostic instead of a
+  Node stack trace, and the guidance names the mechanism that actually selected
+  that store — `--state-dir`, `GROK_COMPANION_STATE_DIR` or
+  `GROK_COMPANION_DATA_DIR` — together with the store the caller gets back by
+  undoing it. Pointing `--state-dir` at a sibling plugin's store is the expected
+  next move after a not-found diagnostic suggests one, and it used to exit 1
+  with empty stdout, a stack trace, and advice about a variable the caller had
+  never set. `setup --json` keeps its envelope in that case and reports
+  `stateStoreError` with `ok: false`. (SPEC G7)
 - Grok availability is now a three-state probe (`auth: yes | no | unknown`)
   instead of a boolean. Only a failed probe carrying an unambiguous credential
   marker counts as signed out; timeouts, spawn failures and unrecognised

@@ -31,14 +31,17 @@ import {
   renderTaskFailure,
   renderTaskOutput
 } from "./lib/render.mjs";
-import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, STATE_DIR_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
+import { RUN_TIMEOUT_ENV, SESSION_ID_ENV, TRANSCRIPT_PATH_ENV } from "./lib/session-env.mjs";
 import {
   clearFailureCooldown,
   findJob,
+  findJobInOtherStores,
+  FOREIGN_STORE_CODE,
   generateJobId,
   getConfig,
   isForeignJobId,
   listJobs,
+  pinStateDir,
   readFailureCooldown,
   readJobFile,
   recordFailureCooldown,
@@ -1011,11 +1014,30 @@ async function commandSetup(tokens) {
   }
   const cwd = process.cwd();
 
+  // setup is the diagnostic surface, so a store it may not read has to arrive
+  // as a field in the report (including the --json envelope), not as a throw
+  // that leaves a machine caller with empty stdout. (SPEC G7)
+  let storeConflict = null;
+  const guardStore = (read, fallback) => {
+    if (storeConflict) {
+      return fallback;
+    }
+    try {
+      return read();
+    } catch (error) {
+      if (!isForeignStoreError(error)) {
+        throw error;
+      }
+      storeConflict = error;
+      return fallback;
+    }
+  };
+
   if (flags.has("--enable-review-gate")) {
-    setConfig(cwd, "stopReviewGate", true);
+    guardStore(() => setConfig(cwd, "stopReviewGate", true), null);
   }
   if (flags.has("--disable-review-gate")) {
-    setConfig(cwd, "stopReviewGate", false);
+    guardStore(() => setConfig(cwd, "stopReviewGate", false), null);
   }
 
   // /grok:setup is the explicit re-check surface, so it never reads the cache.
@@ -1026,7 +1048,7 @@ async function commandSetup(tokens) {
   if (clearedCooldown && availability.available && availability.auth !== "no") {
     clearFailureCooldown();
   }
-  const gateEnabled = Boolean(getConfig(cwd).stopReviewGate);
+  const gateEnabled = Boolean(guardStore(() => getConfig(cwd), {}).stopReviewGate);
   const inconclusive = availability.available && availability.auth === "unknown";
   const report = {
     ok: availability.available && availability.auth !== "no",
@@ -1054,6 +1076,20 @@ async function commandSetup(tokens) {
           : null
   };
 
+  if (storeConflict) {
+    // The CLI can be perfectly healthy and this setup still be unusable: no
+    // command can read or write jobs until the store is sorted out.
+    report.ok = false;
+    report.stateStoreError = {
+      code: storeConflict.code,
+      owner: storeConflict.foreignOwner,
+      stateFile: storeConflict.stateFile,
+      selectedBy: storeConflict.selection?.mechanism ?? null,
+      message: describeForeignStore(storeConflict)
+    };
+    process.exitCode = 1;
+  }
+
   // Opt-in: it is the only path in this runtime that spends real Grok turns —
   // two of them, one per surface (task flags, review chain).
   if (flags.has("--self-test")) {
@@ -1074,6 +1110,9 @@ async function commandSetup(tokens) {
   const lines = [];
   lines.push(`Plugin: grok-companion ${PLUGIN_VERSION ?? "(unknown version)"} at ${report.companionPath}`);
   lines.push(`Job store: ${report.stateDir}`);
+  if (storeConflict) {
+    lines.push(`Job store: UNUSABLE. ${describeForeignStore(storeConflict)}`);
+  }
   lines.push(
     availability.available
       ? `Grok CLI: ready (${availability.version})`
@@ -1156,6 +1195,46 @@ async function commandSetup(tokens) {
 // A bare "No job found" is what turned the 2026-07-21 incident into a dead end:
 // the job existed, but in a store the caller could not see and was never told
 // about. Always say where we looked and what is actually there.
+function isForeignStoreError(error) {
+  return Boolean(error) && error.code === FOREIGN_STORE_CODE;
+}
+
+// One place turns the store-ownership refusal into an answer: the summary plus
+// the guidance the error built from whichever mechanism selected the store.
+function describeForeignStore(error) {
+  return [error.message, ...(error.guidance ?? [])].join("\n");
+}
+
+// SPEC G7 item 1: a miss also reports where the id actually is. The store the
+// caller could not see is the whole reason the 2026-07-21 incident ended in
+// silence, so the scan covers the roots this family of companions writes to.
+function describeSiblingStores(searchedStore, jobId) {
+  const lines = [];
+  const scan = findJobInOtherStores(jobId, { exclude: [searchedStore] });
+  for (const hit of scan.found.slice(0, 3)) {
+    const facts = [
+      hit.owner && hit.owner !== "grok-plugin-cc" ? `owner ${hit.owner}` : null,
+      hit.status ? `status ${hit.status}` : null,
+      hit.updatedAt ? `last touched ${hit.updatedAt}` : null,
+      hit.payloadOnly ? "stored output only, no record in state.json" : null
+    ].filter(Boolean);
+    lines.push(`Found it in another store: ${hit.store}${facts.length > 0 ? ` (${facts.join(", ")})` : ""}.`);
+  }
+  if (scan.found.length > 0) {
+    const first = scan.found[0];
+    lines.push(
+      first.owner && first.owner !== "grok-plugin-cc"
+        ? `That store belongs to ${first.owner}; ask that plugin's companion for it.`
+        : `Re-run with --state-dir ${first.store}.`
+    );
+  } else if (scan.scanned > 0) {
+    lines.push(
+      `Also scanned ${scan.scanned} other job store${scan.scanned === 1 ? "" : "s"} under ~/.claude/plugins/data and ~/.local/state${scan.truncated ? " (stopped early)" : ""}: the id is in none of them.`
+    );
+  }
+  return lines;
+}
+
 function describeMissingJob(cwd, jobId) {
   const lines = [`No job found with id ${jobId}.`];
   let jobs = [];
@@ -1163,9 +1242,14 @@ function describeMissingJob(cwd, jobId) {
   try {
     jobs = listJobs(cwd);
   } catch (error) {
-    storeError = error instanceof Error ? error.message : String(error);
+    storeError = isForeignStoreError(error)
+      ? describeForeignStore(error)
+      : error instanceof Error
+        ? error.message
+        : String(error);
   }
-  lines.push(`Searched: ${resolveStateDir(cwd)} (${jobs.length} job${jobs.length === 1 ? "" : "s"}).`);
+  const searchedStore = resolveStateDir(cwd);
+  lines.push(`Searched: ${searchedStore} (${jobs.length} job${jobs.length === 1 ? "" : "s"}).`);
   if (storeError) {
     lines.push(storeError);
   }
@@ -1173,6 +1257,7 @@ function describeMissingJob(cwd, jobId) {
   if (recent.length > 0) {
     lines.push(`Most recent ids: ${recent.join(", ")}.`);
   }
+  lines.push(...describeSiblingStores(searchedStore, jobId));
   if (isForeignJobId(jobId)) {
     lines.push(
       "Ids without the `grok-` prefix are either pre-0.2.0 Grok jobs or belong to another plugin (opencode/codex); check that companion instead."
@@ -1638,9 +1723,26 @@ async function main() {
   const tokens = subcommandPass.tokens;
   const stateDir = subcommandPass.value ?? globalPass.value;
   if (stateDir) {
-    process.env[STATE_DIR_ENV] = stateDir;
+    // Records that the *flag* pinned the store, so a later diagnostic names
+    // `--state-dir` instead of the variable it happens to travel in.
+    pinStateDir(stateDir);
   }
 
+  try {
+    return await dispatch(subcommand, tokens);
+  } catch (error) {
+    // Pointing the runtime at another plugin's store is an expected move (the
+    // not-found diagnostic invites it), so it gets an answer, not a stack.
+    if (isForeignStoreError(error)) {
+      print(describeForeignStore(error));
+      process.exitCode = 1;
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function dispatch(subcommand, tokens) {
   switch (subcommand) {
     case "setup":
       return commandSetup(tokens);
@@ -1678,6 +1780,11 @@ async function main() {
 }
 
 main().catch((error) => {
+  if (isForeignStoreError(error)) {
+    print(describeForeignStore(error));
+    process.exitCode = 1;
+    return;
+  }
   process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
   process.exitCode = 1;
 });

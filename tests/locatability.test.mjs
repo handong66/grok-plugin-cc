@@ -274,3 +274,177 @@ test("GROK_COMPANION_STATE_DIR does the same without a flag", () => {
   const report = JSON.parse(runCompanion(["setup", "--json"], { env, cwd }).stdout);
   assert.equal(report.stateDir, pinned, "setup must report the store actually in use");
 });
+
+// --- A store this plugin may not read (SPEC G7 item 3) -----------------------
+// `--state-dir` exists so a caller hunting a lost job can point the runtime at
+// another store; the not-found diagnostic actively suggests sibling plugins. So
+// landing on a store owned by one of them is an expected move, and it has to
+// come back as an answer — not as the Node stack the stop gate was already
+// hardened against.
+function makeForeignStore(owner, jobs = []) {
+  const dir = makeTempDir(`grok-store-${owner}`);
+  fs.mkdirSync(path.join(dir, "jobs"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "state.json"),
+    `${JSON.stringify({ version: 1, owner, config: {}, jobs }, null, 2)}\n`,
+    "utf8"
+  );
+  return dir;
+}
+
+const STACK_LINE = /\n\s+at .+:\d+:\d+/;
+
+test("a store owned by another plugin is refused with a diagnostic, not a stack", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const foreign = makeForeignStore("opencode-plugin-cc");
+
+  for (const args of [
+    ["status", "--all", "--state-dir", foreign],
+    ["status", "grok-task-whatever", "--state-dir", foreign],
+    ["result", "--state-dir", foreign],
+    ["cancel", "--state-dir", foreign],
+    // task keeps its prompt verbatim, so the pin has to lead (B2 fix round 2).
+    ["task", "--state-dir", foreign, "hello"]
+  ]) {
+    const run = runCompanion(args, { env: fake.env, cwd });
+    const output = `${run.stdout}\n${run.stderr}`;
+    assert.equal(run.status, 1, `${args.join(" ")}: ${output}`);
+    assert.doesNotMatch(output, STACK_LINE, `${args.join(" ")} printed a stack trace`);
+    assert.match(run.stdout, /belongs to opencode-plugin-cc/, args.join(" "));
+    // The message must name the mechanism that actually chose the store.
+    assert.match(run.stdout, /selected by --state-dir/, args.join(" "));
+    assert.doesNotMatch(
+      run.stdout,
+      /GROK_COMPANION_DATA_DIR/,
+      `${args.join(" ")} blamed a variable that had nothing to do with it`
+    );
+  }
+
+  // A refused store is left exactly as it was found.
+  assert.deepEqual(fs.readdirSync(path.join(foreign, "jobs")), []);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(foreign, "state.json"), "utf8")).owner, "opencode-plugin-cc");
+});
+
+test("the refusal names GROK_COMPANION_STATE_DIR when the variable pinned the store", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const foreign = makeForeignStore("codex-plugin-cc");
+  const env = { ...fake.env, GROK_COMPANION_STATE_DIR: foreign };
+
+  const run = runCompanion(["status", "--all"], { env, cwd });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /selected by GROK_COMPANION_STATE_DIR/);
+  assert.match(run.stdout, /Unset GROK_COMPANION_STATE_DIR/);
+  assert.doesNotMatch(run.stdout, /--state-dir \(/);
+});
+
+test("the refusal names GROK_COMPANION_DATA_DIR when that root derived the store", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  // Seed the store this repository resolves to inside the plugin data root,
+  // then stamp it with somebody else's owner.
+  assert.equal(runCompanion(["task", "--json", "seed"], { env: fake.env, cwd }).status, 0);
+  const report = JSON.parse(runCompanion(["setup", "--json"], { env: fake.env, cwd }).stdout);
+  const stateFile = path.join(report.stateDir, "state.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  fs.writeFileSync(stateFile, JSON.stringify({ ...state, owner: "opencode-plugin-cc" }), "utf8");
+
+  const run = runCompanion(["status", "--all"], { env: fake.env, cwd });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /derived from GROK_COMPANION_DATA_DIR/);
+  assert.doesNotMatch(run.stdout, /selected by --state-dir/);
+});
+
+test("setup --json still prints an envelope when the store belongs to another plugin", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const foreign = makeForeignStore("opencode-plugin-cc");
+
+  const run = runCompanion(["setup", "--json", "--state-dir", foreign], { env: fake.env, cwd });
+  assert.equal(run.status, 1, run.stderr);
+  assert.doesNotMatch(`${run.stdout}\n${run.stderr}`, STACK_LINE);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, false, "a store nothing can read is not a working setup");
+  assert.equal(report.stateStoreError.code, "foreign_state_store");
+  assert.equal(report.stateStoreError.owner, "opencode-plugin-cc");
+  assert.equal(report.stateStoreError.selectedBy, "--state-dir");
+  // The CLI half of the report survives: setup is the diagnostic surface.
+  assert.equal(report.grokAvailable, true);
+
+  const text = runCompanion(["setup", "--state-dir", foreign], { env: fake.env, cwd });
+  assert.match(text.stdout, /Job store: UNUSABLE/);
+});
+
+// --- SPEC G7 item 1: say where the job actually is ---------------------------
+// 2026-07-21 searched an empty store while the job sat on disk in another one.
+// Reporting the store that holds the id is what turns "No job found" from a
+// dead end into a next step.
+function seedSiblingStore(homeDir, pluginDir, storeName, state) {
+  const store = path.join(homeDir, ".claude", "plugins", "data", pluginDir, "state", storeName);
+  fs.mkdirSync(path.join(store, "jobs"), { recursive: true });
+  fs.writeFileSync(path.join(store, "state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  return store;
+}
+
+test("a missing id is looked for in sibling state roots and reported where it is", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const jobId = "grok-task-elsewhere-1";
+  const elsewhere = seedSiblingStore(fake.homeDir, "grok-inline", "other-repo-deadbeef", {
+    version: 1,
+    owner: "grok-plugin-cc",
+    config: {},
+    jobs: [{ id: jobId, status: "completed", endedAt: "2026-07-21T12:43:07.000Z" }]
+  });
+
+  const run = runCompanion(["status", jobId], { env: fake.env, cwd });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /No job found/);
+  assert.match(run.stdout, new RegExp(`Found it in another store: ${elsewhere}`));
+  assert.match(run.stdout, /status completed/);
+  assert.match(run.stdout, new RegExp(`Re-run with --state-dir ${elsewhere}`));
+
+  // And the pointer it gives actually works.
+  const pinned = runCompanion(["status", "--json", jobId, "--state-dir", elsewhere], {
+    env: fake.env,
+    cwd
+  });
+  assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr);
+  assert.equal(JSON.parse(pinned.stdout).job.id, jobId);
+});
+
+test("a job in another plugin's store is named as that plugin's to answer", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  const jobId = "task-mrun64f7-8a4csf";
+  const store = seedSiblingStore(fake.homeDir, "opencode-inline", "director-intent-68138aa3", {
+    version: 1,
+    owner: "opencode-plugin-cc",
+    config: {},
+    jobs: [{ id: jobId, status: "completed", endedAt: "2026-07-21T12:43:07.000Z" }]
+  });
+
+  const run = runCompanion(["result", jobId], { env: fake.env, cwd });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, new RegExp(`Found it in another store: ${store}`));
+  assert.match(run.stdout, /owner opencode-plugin-cc/);
+  assert.match(run.stdout, /ask that plugin's companion/);
+  assert.doesNotMatch(run.stdout, new RegExp(`Re-run with --state-dir ${store}`));
+});
+
+test("when the id is in no store the scan says so instead of staying silent", () => {
+  const fake = makeFakeEnv();
+  const cwd = makeTempGitRepo();
+  seedSiblingStore(fake.homeDir, "grok-inline", "other-repo-cafebabe", {
+    version: 1,
+    owner: "grok-plugin-cc",
+    config: {},
+    jobs: [{ id: "grok-task-something-else", status: "completed" }]
+  });
+
+  const run = runCompanion(["status", "grok-task-nowhere"], { env: fake.env, cwd });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /Also scanned 1 other job store/);
+  assert.doesNotMatch(run.stdout, /Found it in another store/);
+});
