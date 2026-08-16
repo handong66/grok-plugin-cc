@@ -8,6 +8,12 @@ Review the provided repository context.
 Target: {{TARGET_LABEL}}
 </task>
 
+<threat_model>
+Operating environment for this review: {{THREAT_MODEL}}
+Set `in_model: false` on any finding that depends on conditions this environment rules out; such a finding is advisory and must never be presented as a blocker.
+If the environment is not specified, judge findings against the deployment the repository itself describes.
+</threat_model>
+
 <review_method>
 Read the diff carefully and reason about how the changed code behaves at runtime.
 Prioritize correctness bugs, security issues, data loss or corruption, broken error handling, race conditions, resource leaks, and regressions of existing behavior.

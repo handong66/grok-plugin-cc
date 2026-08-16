@@ -73,6 +73,10 @@
           },
           "recommendation": {
             "type": "string"
+          },
+          "in_model": {
+            "type": "boolean",
+            "description": "Whether this finding can occur in the operating environment the caller described (--threat-model). A finding marked false is advisory: it must not be a blocker, must not on its own justify \"needs-attention\", and must not interrupt work in progress. Absent means in-model."
           }
         }
       }

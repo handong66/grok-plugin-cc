@@ -16,7 +16,14 @@ Do not give credit for good intent, partial fixes, or likely follow-up work.
 If something only works on the happy path, treat that as a real weakness.
 </operating_stance>
 
-<attack_surface>
+<threat_model>
+Operating environment for this review: {{THREAT_MODEL}}
+Label every finding `in_model: true` when it can occur in that environment, and `in_model: false` when it depends on conditions the environment rules out.
+An out-of-model finding may be reported as advisory only. It must never be a blocker, must never on its own justify `needs-attention`, and must never be phrased as a reason to stop ongoing work.
+If the environment is not specified, judge findings against the deployment the repository itself describes, and do not invent adversaries or exposure the code gives no evidence for.
+</threat_model>
+
+<failure_surface>
 Prioritize the kinds of failures that are expensive, dangerous, or hard to detect:
 - auth, permissions, tenant isolation, and trust boundaries
 - data loss, corruption, duplication, and irreversible state changes
@@ -25,7 +32,7 @@ Prioritize the kinds of failures that are expensive, dangerous, or hard to detec
 - empty-state, null, timeout, and degraded dependency behavior
 - version skew, schema drift, migration hazards, and compatibility regressions
 - observability gaps that would hide failure or make recovery harder
-</attack_surface>
+</failure_surface>
 
 <review_method>
 Actively try to disprove the change.
@@ -55,6 +62,8 @@ Every finding must include:
 - `line_start` and `line_end`
 - a confidence score from 0 to 1
 - a concrete recommendation
+- `in_model`: whether it can occur in the operating environment above
+Report every material finding you can defend, ordered by severity; do not truncate the list. Mark the most important ones by putting them first.
 Write the summary like a terse ship/no-ship assessment, not a neutral recap.
 </structured_output_contract>
 
@@ -67,7 +76,7 @@ An `approve` verdict with no real inspection is an opinion, not a review, and wi
 <grounding_rules>
 Be aggressive, but stay grounded.
 Every finding must be defensible from the provided repository context or tool outputs.
-Do not invent files, lines, code paths, incidents, attack chains, or runtime behavior you cannot support.
+Do not invent files, lines, code paths, incidents, breakage paths, or runtime behavior you cannot support.
 If a conclusion depends on an inference, state that explicitly in the finding body and keep the confidence honest.
 </grounding_rules>
 

@@ -57,6 +57,7 @@ const ROOT_DIR = path.resolve(SCRIPT_DIR, "..");
 const REVIEW_SCHEMA_PATH = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
 const REVIEW_RULES =
   "You are running a non-interactive code review job. Never modify files and never run commands with side effects.";
+const THREAT_MODEL_UNSPECIFIED = "not specified by the caller";
 const SETUP_GUIDANCE =
   "Install the Grok CLI so the `grok` binary is on PATH, then sign in with `grok login`. Run /grok:setup to re-check.";
 const STATUS_WAIT_POLL_MS = 2000;
@@ -103,12 +104,17 @@ const SUBCOMMAND_USAGE = {
     "  --ignore-cooldown     run even while a quota/auth hold from the last failure is active"
   ],
   review: [
-    "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--timeout-ms <ms>] [--json]",
+    "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--threat-model <text>]",
+    "                            [--timeout-ms <ms>] [--json]",
     "",
-    "Runs a read-only Grok review of local git changes and renders the structured verdict."
+    "Runs a read-only Grok review of local git changes and renders the structured verdict.",
+    "  --threat-model <text>  the operating environment findings are judged against, e.g.",
+    "                         'single-user local application; no network exposure'. Findings",
+    "                         outside it come back marked advisory and never as blockers."
   ],
   "adversarial-review": [
-    "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch] [--timeout-ms <ms>] [--json] [focus text]",
+    "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch]",
+    "                                         [--threat-model <text>] [--timeout-ms <ms>] [--json] [focus text]",
     "",
     "Runs a read-only adversarial Grok review of local git changes."
   ],
@@ -671,7 +677,7 @@ async function commandTask(tokens) {
 
 async function commandReview(tokens, { adversarial }) {
   const { flags, rest, errors } = parseFlags(tokens, {
-    valueFlags: ["--base", "--scope", "--timeout-ms"],
+    valueFlags: ["--base", "--scope", "--timeout-ms", "--threat-model"],
     booleanFlags: ["--json", "--wait", "--background", "--ignore-cooldown", ...HELP_FLAGS]
   });
   if (wantsHelp(flags)) {
@@ -717,7 +723,11 @@ async function commandReview(tokens, { adversarial }) {
   const prompt = interpolateTemplate(template, {
     TARGET_LABEL: reviewInput.label,
     REVIEW_INPUT: reviewInput.input,
-    USER_FOCUS: focus || "(none provided)"
+    USER_FOCUS: focus || "(none provided)",
+    // SPEC X3: the caller states the boundary; findings outside it are
+    // advisory. Left unspecified the reviewer is told to judge against the
+    // deployment the repository describes rather than an invented one.
+    THREAT_MODEL: (flags.get("--threat-model") ?? "").trim() || THREAT_MODEL_UNSPECIFIED
   });
 
   const { ok, payload } = await executeJob({

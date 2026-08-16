@@ -14,6 +14,7 @@ When the helper returns Grok output:
 - Preserve output sections when the prompt asked for them, such as observed facts, inferences, open questions, touched files, or next steps.
 - If there are no findings, say that explicitly and keep the residual-risk note brief.
 - Report the reviewer's `Evidence checked` list whenever it is present. When the helper says `resultComplete: false` or warns that a verdict was produced with 0 tool calls, present that verdict as an opinion with no signal value: it must not be counted as a vote, as an approval, or as evidence that a concern was checked and dismissed.
+- A finding the helper marks `out-of-model, advisory` (schema `in_model: false`) is outside the operating environment the caller stated. Report it as advisory, never as a blocker, and never let it stop work that is already in progress — do not pause a test run, a build, or a verification pass for one. If every finding is out-of-model, say the review found nothing blocking.
 - If Grok made edits, say so explicitly and list the touched files when the helper provides them.
 - Preserve the Grok session ID and the `grok --resume <session-id>` command so the user can continue the thread inside Grok.
 - For `grok:grok-rescue`, do not turn a failed or incomplete Grok run into a Claude-side implementation attempt. Report the failure and stop.

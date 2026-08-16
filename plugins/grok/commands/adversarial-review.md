@@ -44,6 +44,7 @@ Argument handling:
 - It supports working-tree review, branch review, and `--base <ref>`.
 - It does not support `--scope staged` or `--scope unstaged`.
 - Unlike `/grok:review`, it can still take extra focus text after the flags.
+- `--threat-model <text>` states the operating environment the review is judged against, e.g. `--threat-model "single-user local application; no network exposure"`. Findings that depend on conditions the environment rules out come back marked `out-of-model, advisory`: report them, never treat them as blockers, and never interrupt work in progress for one. Pass it through when the user gives a boundary; do not invent one.
 
 Foreground flow:
 - Run with a generous timeout (reviews can take several minutes):

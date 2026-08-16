@@ -190,6 +190,14 @@ export function renderReviewOutput(job, payload) {
     (left, right) => (SEVERITY_ORDER[left.severity] ?? 9) - (SEVERITY_ORDER[right.severity] ?? 9)
   );
 
+  const outOfModel = findings.filter((finding) => finding.in_model === false);
+  if (findings.length > 0 && outOfModel.length === findings.length) {
+    lines.push(
+      "",
+      "Every finding below is out of the operating model you described: advisory only, not a reason to stop what you are doing."
+    );
+  }
+
   if (findings.length === 0) {
     lines.push("", "No material findings.");
   } else {
@@ -201,7 +209,11 @@ export function renderReviewOutput(job, payload) {
       const confidence = Number.isFinite(finding.confidence)
         ? ` (confidence ${Number(finding.confidence).toFixed(2)})`
         : "";
-      lines.push("", `${index + 1}. [${finding.severity}] ${finding.title} — ${location}${confidence}`);
+      // SPEC X3: a finding the caller's environment rules out is advisory. The
+      // user's own instruction was "don't interrupt my task again" after a
+      // security review stopped a passing test run over an out-of-model issue.
+      const scope = finding.in_model === false ? "out-of-model, advisory: " : "";
+      lines.push("", `${index + 1}. [${finding.severity}] ${scope}${finding.title} — ${location}${confidence}`);
       if (finding.body) {
         lines.push(`   ${String(finding.body).trim().replace(/\n/g, "\n   ")}`);
       }

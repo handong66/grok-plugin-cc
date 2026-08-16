@@ -29,6 +29,17 @@ All notable changes to the Grok Claude Code plugin are recorded here.
   NotebookEdit incompatibility immediately instead of the user finding it,
   writing a memo and bypassing the plugin. Plain `setup` still spends no Grok
   turn. (SPEC 补充 1)
+- `review` and `adversarial-review` accept `--threat-model <text>`: the
+  operating environment findings are judged against, e.g. "single-user local
+  application; no network exposure". Findings that depend on conditions the
+  environment rules out come back with `in_model: false` (new optional schema
+  key), render as `out-of-model, advisory`, and are documented as never being
+  blockers — the result-handling skill forbids interrupting work in progress
+  for one, which is the exact complaint the user made after a security finding
+  stopped a passing test run. Unset, the reviewer is told the environment is
+  unspecified rather than left to invent one. The adversarial prompt also drops
+  attacker vocabulary for failure-mode wording, and no longer caps its findings
+  list. (SPEC X3, X2 item 3)
 - Read-only runs now say so in their rules: edits are denied and, in headless
   mode, no shell command is ever approved — `git diff`, `git show`, tests and
   builds all come back refused. Asked to re-check a specific commit, Grok noted
