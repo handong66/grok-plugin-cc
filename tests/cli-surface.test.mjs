@@ -66,6 +66,7 @@ test("--help on a subcommand contacts nothing and records nothing", () => {
     const result = runCompanion([name, "--help"], { env: fake.env, cwd });
     assert.equal(result.status, 0, `${name} --help exited ${result.status}`);
     assert.match(result.stdout, /Usage: grok-companion/);
+    if (name === "cancel") assert.match(result.stdout, /cancel \[job-id\] \[--json\]/);
   }
   assert.equal(ranGrok(fake), false);
   assert.deepEqual(jobsIn(fake, cwd), []);

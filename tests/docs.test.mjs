@@ -77,3 +77,33 @@ test("the README describes the job store the way the runtime resolves it", () =>
   assert.match(paragraph, /falls back/, "the per-user path must be presented as the fallback");
   assert.match(paragraph, /\/grok:setup/, "the README must point at the command that prints the resolved store");
 });
+
+test("persistent lifecycle documentation matches the schema-v2 runtime", () => {
+  const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  const resultSkill = read("skills/grok-result-handling/SKILL.md");
+  const cancel = read("commands/cancel.md");
+
+  assert.match(readme, /SessionEnd only\s+performs maintenance and never cancels/);
+  assert.match(readme, /private `0700` directory as a `0600` file/);
+  assert.match(readme, /submission-time prompt\/diff/);
+  assert.match(readme, /same hash is reused instead of duplicated/);
+  assert.match(readme, /older hash is never used to block/);
+
+  for (const name of ["commands/review.md", "commands/adversarial-review.md"]) {
+    const command = read(name);
+    assert.match(command, /detached persistent worker/);
+    assert.doesNotMatch(command, /Claude background task/);
+    assert.match(command, /later workspace changes do not alter this review/);
+    assert.match(command, /Bash observer times out[^\n]*detached worker keeps running/);
+    assert.match(command, /result <id> --wait --wait-timeout-ms <ms> --json/);
+  }
+
+  for (const field of ["schemaVersion: 2", "jobId", "terminal", "resultComplete", "wait", "warnings[]", "nextAction"]) {
+    assert.ok(resultSkill.includes(field), `result-handling skill must document ${field}`);
+  }
+  assert.match(resultSkill, /status <id> --wait[^\n]*exits 0/);
+  assert.match(resultSkill, /result <id> --wait[^\n]*exits 1/);
+  assert.match(resultSkill, /repeats report `changed:false`/);
+  assert.match(cancel, /argument-hint: '\[job-id\] \[--json\]'/);
+  assert.match(cancel, /unknown job id exits 1/i);
+});
