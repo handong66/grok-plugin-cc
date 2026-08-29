@@ -18,10 +18,10 @@ If that raw request is empty, do not invent one and do not answer the request yo
 
 Execution mode:
 
-- If the request includes `--background`, run the `grok:grok-rescue` subagent in the background.
+- If the request includes `--background`, have the subagent forward companion `task --background` and relay its `jobId`.
 - If the request includes `--wait`, run the `grok:grok-rescue` subagent in the foreground.
 - If neither flag is present, default to foreground.
-- `--background` and `--wait` are execution flags for Claude Code. Do not forward them to `task`, and do not treat them as part of the natural-language task text.
+- `--background` and `--wait` are companion execution controls and must be forwarded to `task`; they are mutually exclusive and never part of task text.
 - `--model` and `--effort` are runtime-selection flags. Preserve them for the forwarded `task` call, but do not treat them as part of the natural-language task text.
 - `--yolo` is a permission flag: preserve it for the forwarded `task` call, never add it yourself. It is the explicit spelling of what `--write` already does (`--always-approve`) and implies it, so `task --yolo` on its own is a write run; grok 1.0.3 has no working narrower rung for headless runs.
 - If the request includes `--resume`, do not ask whether to continue. The user already chose.

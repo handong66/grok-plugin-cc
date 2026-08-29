@@ -3,10 +3,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { classifyFailure } from "./lib/classify.mjs";
+import { collectReviewInput } from "./lib/git.mjs";
 import { getGrokAvailability } from "./lib/grokcli.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import { SESSION_ID_ENV } from "./lib/session-env.mjs";
@@ -70,15 +72,18 @@ function reportRunningJob(message) {
   emitDecision({ systemMessage: message });
 }
 
-function buildStopReviewPrompt(input = {}) {
+function buildStopReviewPrompt(input = {}, snapshot = null) {
   const lastAssistantMessage = String(input.last_assistant_message ?? "").trim();
   const template = loadPromptTemplate(ROOT_DIR, "stop-review-gate");
   const claudeResponseBlock = lastAssistantMessage
     ? ["Previous Claude response:", lastAssistantMessage].join("\n")
     : "";
-  return interpolateTemplate(template, {
+  const base = interpolateTemplate(template, {
     CLAUDE_RESPONSE_BLOCK: claudeResponseBlock
   });
+  return snapshot?.input
+    ? `${base}\n\nReview only this submission-time snapshot (diff hash ${snapshot.diffHash}); later workspace changes are out of scope:\n\n${snapshot.input}`
+    : base;
 }
 
 // Three outcomes, not two. Only a verdict Grok actually reached may hold the
@@ -130,16 +135,18 @@ function failureFromEnvelope(stdout) {
   }
 }
 
-function runStopReview(cwd, input = {}) {
+function runStopReview(cwd, input = {}, snapshot = null) {
   const scriptPath = path.join(SCRIPT_DIR, "grok-companion.mjs");
-  const prompt = buildStopReviewPrompt(input);
+  const prompt = buildStopReviewPrompt(input, snapshot);
   const childEnv = {
     ...process.env,
-    ...(input.session_id ? { [SESSION_ID_ENV]: input.session_id } : {})
+    ...(input.session_id ? { [SESSION_ID_ENV]: input.session_id } : {}),
+    GROK_COMPANION_JOB_ORIGIN: "stop-gate",
+    GROK_COMPANION_DIFF_HASH: snapshot?.diffHash ?? ""
   };
   const result = spawnSync(
     process.execPath,
-    [scriptPath, "task", "--json", "--timeout-ms", String(STOP_REVIEW_RUN_TIMEOUT_MS), prompt],
+    [scriptPath, "task", "--json", "--kill-after-ms", String(STOP_REVIEW_RUN_TIMEOUT_MS), prompt],
     {
       cwd,
       env: childEnv,
@@ -214,6 +221,29 @@ function filterJobsForCurrentSession(jobs, input = {}) {
   return jobs.filter((job) => job.sessionId === sessionId);
 }
 
+function currentHead(cwd) {
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function collectStopSnapshot(cwd) {
+  try {
+    const review = collectReviewInput(cwd, { scope: "auto" });
+    const head = currentHead(cwd) ?? "no-head";
+    const input = String(review.input ?? "");
+    return { input, diffHash: createHash("sha256").update(`${head}\0${input}`).digest("hex") };
+  } catch {
+    return { input: "", diffHash: createHash("sha256").update(`unavailable\0${cwd}`).digest("hex") };
+  }
+}
+
 // The marker answers in one read what 1,041 recorded invocations answered by
 // parsing the whole store — the gate was never enabled once in 25 workspaces.
 // A store written before the marker existed has none, so the config decides and
@@ -239,7 +269,8 @@ function main() {
   }
 
   reconcileOrphanJobs(workspaceRoot);
-  const jobs = filterJobsForCurrentSession(listJobs(workspaceRoot), input);
+  const allJobs = listJobs(workspaceRoot);
+  const jobs = filterJobsForCurrentSession(allJobs, input);
   const runningJob = jobs.find((job) => job.status === "queued" || job.status === "running");
   const runningTaskNote = runningJob
     ? `Grok job ${runningJob.id} is still running. Check /grok:status and use /grok:cancel ${runningJob.id} if you want to stop it before ending the session.`
@@ -250,15 +281,26 @@ function main() {
     return;
   }
 
-  const availability = getGrokAvailability();
-  // An inconclusive probe must not silently disable the gate either.
-  if (!availability.available || availability.auth === "no") {
-    logNote(`Grok is not set up for the review gate. ${availability.detail ?? ""} Run /grok:setup.`);
-    logNote(runningTaskNote);
-    return;
+  const snapshot = collectStopSnapshot(cwd);
+  const reusable = allJobs.find(
+    (job) => job.origin === "stop-gate" && job.diffHash === snapshot.diffHash && (job.status === "queued" || job.status === "running")
+  );
+  let review;
+  if (reusable) {
+    review = inconclusive(
+      "gate_job_running",
+      `same-diff gate job ${reusable.id} is still running; resume with grok-companion.mjs result ${reusable.id} --wait --json`
+    );
+  } else {
+    const availability = getGrokAvailability();
+    // An inconclusive probe must not silently disable the gate either.
+    if (!availability.available || availability.auth === "no") {
+      logNote(`Grok is not set up for the review gate. ${availability.detail ?? ""} Run /grok:setup.`);
+      logNote(runningTaskNote);
+      return;
+    }
+    review = runStopReview(cwd, input, snapshot);
   }
-
-  const review = runStopReview(cwd, input);
 
   if (review.verdict === "block") {
     clearInconclusiveRuns(workspaceRoot);

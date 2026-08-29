@@ -6,7 +6,6 @@ import process from "node:process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { terminateProcessTree } from "./lib/process.mjs";
 import {
   COMPANION_BIN_ENV,
   DATA_DIR_ENV,
@@ -14,7 +13,7 @@ import {
   SESSION_ID_ENV,
   TRANSCRIPT_PATH_ENV
 } from "./lib/session-env.mjs";
-import { listJobs, resolveStateFile, upsertJob } from "./lib/state.mjs";
+import { listJobs, resolveStateFile } from "./lib/state.mjs";
 import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 function readHookInput() {
@@ -53,39 +52,17 @@ function handleSessionStart(input) {
   );
 }
 
-// Terminate this session's still-running jobs but keep their records so
-// /grok:result stays useful across sessions; MAX_JOBS pruning bounds growth.
+// Persistent jobs outlive the Claude session. Reading performs safe store
+// maintenance; SessionEnd must not turn an active worker into a cancellation.
 function handleSessionEnd(input) {
   const cwd = input.cwd || process.cwd();
-  const sessionId = input.session_id || process.env[SESSION_ID_ENV] || null;
-  if (!sessionId) {
-    return;
-  }
 
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   if (!fs.existsSync(resolveStateFile(workspaceRoot))) {
     return;
   }
 
-  for (const job of listJobs(workspaceRoot)) {
-    if (job.sessionId !== sessionId) {
-      continue;
-    }
-    if (job.status !== "running" && job.status !== "queued") {
-      continue;
-    }
-    try {
-      terminateProcessTree(job.childPid ?? Number.NaN);
-    } catch {
-      // Ignore teardown failures during session shutdown.
-    }
-    upsertJob(workspaceRoot, {
-      id: job.id,
-      status: "cancelled",
-      endedAt: new Date().toISOString(),
-      summary: "cancelled at session end"
-    });
-  }
+  listJobs(workspaceRoot);
 }
 
 function main() {

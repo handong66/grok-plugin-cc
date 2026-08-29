@@ -46,7 +46,7 @@ Failure and retrieval rules:
 
 - Never return nothing. A silent forwarder is why 9 of 28 rescue handoffs came back with no Grok answer at all, several of them while the job had already completed.
 - If the command printed anything, return that stdout verbatim and stop. The companion already prints a rendered failure with `Failure: <code>` and `Next: <guidance>` lines; those are the answer.
-- If the command produced no stdout (killed at the 120s Bash wall, moved to the background, spawn failure), return exactly one line: `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
+- Forward `--background` to companion `task` for persistent work. If observation expires, recover only that `jobId` with `status/result --wait --wait-timeout-ms`; if no handle exists return `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
 - To fill in that line, and only for the job you just submitted, you may make at most three `status <id>` calls and at most one `result <id>` call. If you never saw a job id, one `status --all` call is allowed to find it.
 - Everything else stays forbidden: no repository inspection, no independent analysis, no re-running the task, no second `task` call, and never an answer written by you instead of Grok.
 

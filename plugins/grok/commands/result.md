@@ -1,6 +1,6 @@
 ---
 description: Show the stored final output for a finished Grok job in this repository
-argument-hint: '[job-id]'
+argument-hint: '[job-id] [--wait] [--wait-timeout-ms <ms>] [--json|--raw]'
 disable-model-invocation: true
 allowed-tools: Bash(node:*)
 ---
@@ -16,3 +16,4 @@ Present the full command output to the user. Do not summarize or condense it. Pr
 - Follow-up commands such as `/grok:status <id>` and `/grok:review`
 - The `Failure: <code> (retryable: …)` and `Next: <guidance>` lines of a failed run, verbatim and in that order — they are the only next-step advice the user gets, and a `retryable: no` code (`quota_exhausted`, `auth_required`, `unsupported_cli_flag`) must not be retried
 - `--raw` prints Grok's own output with no rendering and no footer, for piping into a parser
+- `--wait --wait-timeout-ms <ms>` observes without cancelling; JSON reports `wait.expired:true` and exits 1 when no result is available yet

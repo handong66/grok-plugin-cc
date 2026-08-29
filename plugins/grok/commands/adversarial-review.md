@@ -38,7 +38,7 @@ Argument handling:
 - Preserve the user's arguments exactly.
 - Do not strip `--wait` or `--background` yourself.
 - Do not weaken the adversarial framing or rewrite the user's focus text.
-- The companion script parses `--wait` and `--background`, but Claude Code's `Bash(..., run_in_background: true)` is what actually detaches the run.
+- Forward `--wait` or `--background` to the companion. `--background` creates the detached worker; `--kill-after-ms` and `--wait-timeout-ms` are separate budgets.
 - `/grok:adversarial-review` uses the same review target selection as `/grok:review`.
 - The diff is collected locally and inlined, which is the only way Grok can see it: the review runs read-only, so Grok's own `git` calls are refused in headless mode. A review of anything this command does not collect must have its diff pasted into a `task` prompt instead.
 - It supports working-tree review, branch review, and `--base <ref>`.
@@ -60,13 +60,13 @@ Bash({
 - Do not fix any issues mentioned in the review output.
 
 Background flow:
-- Launch the review with `Bash` in the background:
+- Submit the review to the companion's persistent worker:
 ```typescript
 Bash({
-  command: `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" adversarial-review "$ARGUMENTS"`,
+  command: `node "${CLAUDE_PLUGIN_ROOT}/scripts/grok-companion.mjs" adversarial-review --background "$ARGUMENTS"`,
   description: "Grok adversarial review",
-  run_in_background: true
+  timeout: 10000
 })
 ```
-- Do not call `BashOutput` or wait for completion in this turn.
+- Capture and relay the returned `jobId`; do not wait for completion in this turn.
 - After launching the command, tell the user: "Grok adversarial review started in the background. Check `/grok:status` for progress."
