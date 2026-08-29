@@ -101,9 +101,10 @@ The review runs Grok read-only (`--deny` rules on all edit tools). It supports `
 `--background`. It is not steerable; use `/grok:adversarial-review` for focus text.
 
 > [!NOTE]
-> `--wait` and `--background` are execution controls for Claude Code, not features of the helper
-> runtime: what actually detaches a run is Claude Code's `Bash(..., run_in_background: true)`. The
-> companion accepts and ignores both flags so they never end up inside a prompt.
+> `--background` is a companion feature: it submits a detached persistent worker and returns a
+> `jobId`. `--kill-after-ms` is the provider hard budget; `--wait-timeout-ms` only bounds the
+> caller's observation and never cancels the job. The deprecated `--timeout-ms` alias is removed
+> in the next minor release.
 
 > [!NOTE]
 > Reviews of multi-file changes can take a while. Running in the background is generally

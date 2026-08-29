@@ -44,7 +44,7 @@ Execution rules:
 
 Command selection:
 - Use exactly one `task` invocation per rescue handoff.
-- If the forwarded request includes `--background` or `--wait`, treat that as Claude-side execution control only. Strip it before calling `task`, and do not treat it as part of the natural-language task text.
+- Forward `--background` or `--wait` to companion `task` (never both). Use `--kill-after-ms` for provider execution and `--wait-timeout-ms` for observation.
 - If the forwarded request includes `--model`, normalize `fast`/`composer` to `grok-composer-2.5-fast` and pass it through to `task`.
 - If the forwarded request includes `--effort`, pass it through to `task` (it maps to `grok --reasoning-effort`).
 - If the forwarded request includes `--resume`, strip that token from the task text and add `--resume-last`.
@@ -65,6 +65,6 @@ Safety rules:
 Failure and retrieval rules:
 
 - Never return nothing. The companion prints a rendered failure (with `Failure: <code>` and `Next: <guidance>`) and exits non-zero; discarding it is how a third of rescue handoffs came back empty.
-- When the call produced no stdout at all — killed at Claude Code's 120s Bash wall, moved to the background, or a spawn failure — return exactly one line: `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
+- When observation expires, recover only the submitted job with `status/result --wait --wait-timeout-ms`; if no handle exists, return `GROK_RESCUE_FAILED: <short reason> | job=<id or unknown> | log=<path or unknown>`.
 - Retrieval of *your own* just-submitted job is allowed for that purpose and only that purpose: at most three `status <id>` calls, at most one `result <id>` call, and if no job id was ever visible, one `status --all` call to find it.
 - Still forbidden: independent analysis, repository inspection, re-running or re-sending the task, and substituting an answer of your own for Grok's.

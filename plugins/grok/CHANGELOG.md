@@ -6,6 +6,12 @@ Versions are plain semver and identical in `package.json`,
 `plugins/grok/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`;
 a test enforces that, and that this file names the version being shipped.
 
+## 0.3.0 — 2026-08-29
+
+- Grok execution now belongs to a detached persistent worker, so Claude/Bash/companion exit and SessionEnd do not end a confirmed job. Status, result and idempotent cancel operate only through durable `jobId` state.
+- `--kill-after-ms` owns the existing hard deadline while `--wait-timeout-ms` bounds observation only. `result --wait` now matches the other CC plugins. `--timeout-ms` remains a warning-emitting compatibility alias until the next minor.
+- Schema-v2 JSON adds consistent lifecycle, worker/child ownership, wait-expiry and recovery fields without removing provider-specific failure, session, evidence or cost fields.
+
 ## 0.2.0 — 2026-08-16
 
 This release is the result of an audit of two months of recorded usage: 41
