@@ -25,3 +25,11 @@ When the helper returns Grok output:
 - When `retryable` is `no`, do not re-issue the same run, and do not ask another tool to re-issue it. `quota_exhausted` and `auth_required` in particular need a human action (top up / switch account / `!grok login`) before any retry can succeed.
 - When `retryable` is `yes`, at most one retry, and only if the user has not already been told the answer is late.
 - If the helper reports that setup or authentication is required, direct the user to `/grok:setup` and do not improvise alternate auth flows.
+
+Schema-v2 persistent-job contract:
+- Scripts, agents and stop gates use `--json`; human-readable output is not an automation interface. Stdout is one JSON document and deprecation notices also appear in `warnings[]` while stderr carries the notice.
+- A single-job document carries top-level `schemaVersion: 2`, `jobId`, `job`, `wait`, `warnings[]`, and `nextAction`. `job` includes `provider`, `kind`, `status`, `terminal`, `resultComplete`, `workerPid`, `childPid`, `killAfterMs`, and `deadlineAt` when known.
+- `status <id> --wait --wait-timeout-ms <ms>` exits 0 on observation expiry with `wait.expired:true`. `result <id> --wait --wait-timeout-ms <ms>` exits 1 until a result is available. Neither cancels the detached job; `--kill-after-ms` is the separate provider hard budget.
+- `cancel <id> --json` is idempotent: the first cancellation and repeats exit 0, repeats report `changed:false`, and an existing terminal result is never rewritten. Unknown ids exit 1.
+- Legacy `--timeout-ms` maps to `--kill-after-ms` for task/review submission and `--wait-timeout-ms` for waiting status/result calls. It is rejected alongside its replacement and will be removed in the next minor release.
+- `worker_start_failed` means the detached worker failed to start or claim its private job input; it is terminal and not retryable without addressing the local worker failure.

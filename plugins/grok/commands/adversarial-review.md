@@ -20,7 +20,7 @@ Core constraint:
 
 Execution mode rules:
 - If the raw arguments include `--wait`, do not ask. Run in the foreground.
-- If the raw arguments include `--background`, do not ask. Run in a Claude background task.
+- If the raw arguments include `--background`, do not ask. Submit to the companion's detached persistent worker and return its `jobId`.
 - Otherwise, estimate the review size before asking:
   - For working-tree review, start with `git status --short --untracked-files=all`.
   - For working-tree review, also inspect both `git diff --shortstat --cached` and `git diff --shortstat`.
@@ -41,6 +41,7 @@ Argument handling:
 - Forward `--wait` or `--background` to the companion. `--background` creates the detached worker; `--kill-after-ms` and `--wait-timeout-ms` are separate budgets.
 - `/grok:adversarial-review` uses the same review target selection as `/grok:review`.
 - The diff is collected locally and inlined, which is the only way Grok can see it: the review runs read-only, so Grok's own `git` calls are refused in headless mode. A review of anything this command does not collect must have its diff pasted into a `task` prompt instead.
+- Target resolution and the prompt/diff snapshot happen before worker submission; later workspace changes do not alter this review.
 - It supports working-tree review, branch review, and `--base <ref>`.
 - It does not support `--scope staged` or `--scope unstaged`.
 - Unlike `/grok:review`, it can still take extra focus text after the flags.
@@ -55,6 +56,7 @@ Bash({
   timeout: 600000
 })
 ```
+- If this Bash observer times out or is terminated, the detached worker keeps running. Recover with the `jobId` printed at startup via `status <id> --wait --wait-timeout-ms <ms> --json` or `result <id> --wait --wait-timeout-ms <ms> --json`.
 - Return the command stdout verbatim, exactly as-is.
 - Do not paraphrase, summarize, or add commentary before or after it.
 - Do not fix any issues mentioned in the review output.

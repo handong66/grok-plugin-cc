@@ -182,14 +182,22 @@ Background job control for this repository:
 ```bash
 /grok:status              # list running and recent jobs
 /grok:status grok-task-abc123  # job detail, including recent log activity
+/grok:status grok-task-abc123 --wait --wait-timeout-ms 900000 --json
 /grok:result              # stored output of the latest finished job
-/grok:result grok-task-abc123
+/grok:result grok-task-abc123 --wait --json
 /grok:cancel              # cancel the latest running job
-/grok:cancel grok-task-abc123
+/grok:cancel grok-task-abc123 --json
 ```
 
 `/grok:result` includes the Grok session ID so you can reopen the run directly in Grok with
 `grok --resume <session-id>`.
+
+Scripts and agents must use `--json`. A single-job response uses schema v2 and includes top-level
+`jobId`, a `job` object with `provider`, `kind`, `status`, `terminal`, `resultComplete`,
+worker/provider PIDs and execution deadline, a `wait` object, `warnings[]`, and
+`nextAction.status/result/cancel`. `status --wait` observation expiry exits 0; `result --wait`
+observation expiry exits 1, and neither cancels the job. Cancellation is idempotent: a repeated
+`cancel --json` exits 0 with `changed:false`; an unknown job exits 1.
 
 ### When a run fails
 
@@ -237,6 +245,11 @@ non-zero exit, an unparsable answer, a timeout — the gate reports the reason o
 stop through, and after two such runs in a row it disables itself and tells you how to re-enable
 it.
 
+The gate snapshots the diff and its SHA-256 hash at submission. A still-running
+`origin:"stop-gate"` job for the same hash is reused instead of duplicated, and a result tied to an
+older hash is never used to block the current stop. When that same-diff job is still running, the
+fail-open detail names its `jobId` and exact `result ... --wait --json` recovery command.
+
 > [!WARNING]
 > The review gate can create a long-running Claude/Grok loop and may drain usage limits quickly.
 > Only enable it when you plan to actively monitor the session.
@@ -260,6 +273,12 @@ who started the runtime: inside a Claude Code session this plugin's `SessionStar
 without that variable — a companion call made outside a session — it falls back to
 `~/.local/state/grok-plugin-cc/state`. Never guess between the two: `/grok:setup` prints the
 resolved store as `Job store:`, and every job's `Runtime:` footer repeats it.
+
+Task input is written under a private `0700` directory as a `0600` file, claimed by exactly one
+detached worker, and deleted after the worker reads it. State updates are atomic. SessionEnd only
+performs maintenance and never cancels a confirmed persistent job; orphan reconciliation does not
+signal a PID unless its ownership can be verified. Reviews receive the submission-time prompt/diff
+snapshot, so later workspace changes cannot alter an already-submitted review.
 
 The store used to be located through `CLAUDE_PLUGIN_DATA`, a name every plugin exports, so a live
 job could become invisible when another plugin's hook ran last. Each store now records that it

@@ -17,7 +17,7 @@ Core constraint:
 
 Execution mode rules:
 - If the raw arguments include `--wait`, do not ask. Run the review in the foreground.
-- If the raw arguments include `--background`, do not ask. Run the review in a Claude background task.
+- If the raw arguments include `--background`, do not ask. Submit the review to the companion's detached persistent worker and return its `jobId`.
 - Otherwise, estimate the review size before asking:
   - For working-tree review, start with `git status --short --untracked-files=all`.
   - For working-tree review, also inspect both `git diff --shortstat --cached` and `git diff --shortstat`.
@@ -39,6 +39,7 @@ Argument handling:
 - `/grok:review` does not support staged-only review, unstaged-only review, or extra focus text.
 - `--threat-model <text>` is accepted here too and states the environment findings are judged against; anything outside it comes back marked `out-of-model, advisory` and must not be treated as a blocker.
 - The companion collects the diff locally and inlines it, which is the only way Grok can see it: the review runs read-only, so Grok's own `git` calls are refused in headless mode. If you ever need a review of something this command does not collect — another commit, a stash, a remote branch — put that diff into the prompt yourself via `task`; do not ask Grok to fetch it.
+- Target resolution and the prompt/diff snapshot happen before worker submission; later workspace changes do not alter this review.
 - If the user needs custom review instructions or more adversarial framing, they should use `/grok:adversarial-review`.
 
 Foreground flow:
@@ -50,6 +51,7 @@ Bash({
   timeout: 600000
 })
 ```
+- If this Bash observer times out or is terminated, the detached worker keeps running. Recover with the `jobId` printed at startup via `status <id> --wait --wait-timeout-ms <ms> --json` or `result <id> --wait --wait-timeout-ms <ms> --json`.
 - Return the command stdout verbatim, exactly as-is.
 - Do not paraphrase, summarize, or add commentary before or after it.
 - Do not fix any issues mentioned in the review output.

@@ -10,6 +10,7 @@ a test enforces that, and that this file names the version being shipped.
 
 - Grok execution now belongs to a detached persistent worker, so Claude/Bash/companion exit and SessionEnd do not end a confirmed job. Status, result and idempotent cancel operate only through durable `jobId` state.
 - `--kill-after-ms` owns the existing hard deadline while `--wait-timeout-ms` bounds observation only. `result --wait` now matches the other CC plugins. `--timeout-ms` remains a warning-emitting compatibility alias until the next minor.
+- README, command, setup and result-handling documentation now state the same schema-v2 lifecycle, snapshot and stop-gate contract; documentation tests reject Claude-Bash backgrounding and SessionEnd-cancellation drift.
 - Schema-v2 JSON adds consistent lifecycle, worker/child ownership, wait-expiry and recovery fields without removing provider-specific failure, session, evidence or cost fields.
 
 ## 0.2.0 — 2026-08-16

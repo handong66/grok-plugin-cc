@@ -17,3 +17,5 @@ Present the full command output to the user. Do not summarize or condense it. Pr
 - The `Failure: <code> (retryable: …)` and `Next: <guidance>` lines of a failed run, verbatim and in that order — they are the only next-step advice the user gets, and a `retryable: no` code (`quota_exhausted`, `auth_required`, `unsupported_cli_flag`) must not be retried
 - `--raw` prints Grok's own output with no rendering and no footer, for piping into a parser
 - `--wait --wait-timeout-ms <ms>` observes without cancelling; JSON reports `wait.expired:true` and exits 1 when no result is available yet
+- Scripts and agents must pass `--json`. The schema-v2 document carries `jobId`, `job.terminal`, `job.resultComplete`, `wait`, `warnings[]`, and `nextAction`; stdout remains one JSON document.
+- `--timeout-ms` is a deprecated alias for `--wait-timeout-ms` here and cannot be combined with it.

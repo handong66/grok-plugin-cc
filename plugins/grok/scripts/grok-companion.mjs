@@ -1969,7 +1969,7 @@ function commandHelp() {
       "  adversarial-review [--base <ref>] [--scope ...] [focus text]",
       "  status [job-id] [--all] [--wait] [--wait-timeout-ms <ms>] [--json]",
       "  result [job-id] [--wait] [--wait-timeout-ms <ms>] [--json]",
-      "  cancel [job-id]",
+      "  cancel [job-id] [--json]",
       "  task-resume-candidate [--json]",
       "  transfer [--source <claude-jsonl>]",
       "",
@@ -1982,7 +1982,7 @@ function commandHelp() {
       "                      which is left verbatim.",
       "",
       "--kill-after-ms bounds provider execution; --wait-timeout-ms only bounds observation.",
-      "The deprecated --timeout-ms alias maps by context and is removed next minor.",
+      "The deprecated --timeout-ms alias maps by context and will be removed next minor.",
       "--background uses a detached worker; SessionEnd and caller timeouts do not cancel it.",
       "",
       "Run `<subcommand> --help` for the full option list of any subcommand."
