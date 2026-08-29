@@ -17,6 +17,7 @@ function fallbackStateRoot() {
 const STATE_FILE_NAME = "state.json";
 const JOBS_DIR_NAME = "jobs";
 const MAX_JOBS = 50;
+const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
 export const STATE_OWNER = "grok-plugin-cc";
 export const JOB_ID_NAMESPACE = "grok";
 
@@ -193,6 +194,10 @@ export function resolveJobsDir(cwd) {
 
 export function ensureStateDir(cwd) {
   fs.mkdirSync(resolveJobsDir(cwd), { recursive: true });
+  try {
+    fs.chmodSync(resolveStateDir(cwd), 0o700);
+    fs.chmodSync(resolveJobsDir(cwd), 0o700);
+  } catch {}
 }
 
 // --- Which stores are ours ---------------------------------------------------
@@ -402,10 +407,10 @@ function pruneJobs(jobs) {
 // file in the same directory and one rename. `fs.writeFileSync` truncates first,
 // so a reader that landed in that window saw an empty or half-written document.
 // (external review X4)
-function writeFileAtomic(filePath, contents) {
+function writeFileAtomic(filePath, contents, { mode } = {}) {
   const tmpFile = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    fs.writeFileSync(tmpFile, contents, "utf8");
+    fs.writeFileSync(tmpFile, contents, { encoding: "utf8", ...(mode ? { mode } : {}) });
     fs.renameSync(tmpFile, filePath);
   } catch (error) {
     try {
@@ -489,6 +494,7 @@ export function saveState(cwd, state) {
     }
     removeFileIfExists(resolveJobFile(cwd, job.id));
     removeFileIfExists(resolveJobPromptFile(cwd, job.id));
+    removeFileIfExists(resolveJobInputFile(cwd, job.id));
     removeFileIfExists(job.logFile);
     evicted.push(job.id);
   }
@@ -535,9 +541,14 @@ export function upsertJob(cwd, jobPatch) {
       });
       return;
     }
+    const existing = state.jobs[existingIndex];
+    const patch = { ...jobPatch };
+    if (TERMINAL_JOB_STATUSES.has(existing.status) && patch.status && patch.status !== existing.status) {
+      delete patch.status;
+    }
     state.jobs[existingIndex] = {
-      ...state.jobs[existingIndex],
-      ...jobPatch,
+      ...existing,
+      ...patch,
       updatedAt: timestamp
     };
   });
@@ -667,7 +678,8 @@ export function reconcileOrphanJobs(cwd, { graceMs = ORPHAN_GRACE_MS, now = Date
     if (job.status !== "running" && job.status !== "queued") {
       return false;
     }
-    if (!Number.isFinite(job.childPid) || isProcessAlive(job.childPid)) {
+    const ownerPid = Number(job.workerPid ?? job.childPid);
+    if (!Number.isFinite(ownerPid) || isProcessAlive(ownerPid)) {
       return false;
     }
     const touchedAt = Date.parse(job.updatedAt ?? job.createdAt ?? "");
@@ -814,4 +826,27 @@ export function resolveJobFile(cwd, jobId) {
 export function resolveJobPromptFile(cwd, jobId) {
   ensureStateDir(cwd);
   return path.join(resolveJobsDir(cwd), `${jobId}.prompt.md`);
+}
+
+export function resolveJobInputFile(cwd, jobId) {
+  ensureStateDir(cwd);
+  return path.join(resolveJobsDir(cwd), `${jobId}.input.json`);
+}
+
+export function writeJobInputFile(cwd, jobId, payload) {
+  const file = resolveJobInputFile(cwd, jobId);
+  writeFileAtomic(file, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch {}
+  return file;
+}
+
+export function claimJobInputFile(cwd, jobId) {
+  const file = resolveJobInputFile(cwd, jobId);
+  const claimed = `${file}.claimed-${process.pid}`;
+  fs.renameSync(file, claimed);
+  try {
+    return JSON.parse(fs.readFileSync(claimed, "utf8"));
+  } finally {
+    removeFileIfExists(claimed);
+  }
 }

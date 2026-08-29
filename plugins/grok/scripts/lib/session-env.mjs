@@ -14,6 +14,6 @@ export const COMPANION_BIN_ENV = "GROK_COMPANION_BIN";
 // runtime at one exact job store (also settable with `--state-dir <path>`).
 // Unlike DATA_DIR_ENV this is not a root — it *is* the workspace store.
 export const STATE_DIR_ENV = "GROK_COMPANION_STATE_DIR";
-// Hard deadline for one grok run, in milliseconds (also `--timeout-ms`, also
-// the `runTimeoutMs` store config key). (SPEC G4)
+// Hard provider deadline for one Grok run, in milliseconds (the
+// `--kill-after-ms` budget; legacy `--timeout-ms` maps here for one release).
 export const RUN_TIMEOUT_ENV = "GROK_COMPANION_RUN_TIMEOUT_MS";

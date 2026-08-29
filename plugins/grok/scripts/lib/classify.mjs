@@ -108,7 +108,7 @@ const TIMEOUT_RESULT = {
   code: "timeout",
   retryable: true,
   guidance:
-    "The Grok run did not finish in time. Re-run it with Claude Code's Bash `run_in_background: true` and poll /grok:status <id> instead of waiting inline."
+    "The Grok provider exceeded its hard budget. Submit with companion `--background` for a persistent job, choose a larger `--kill-after-ms` when justified, and poll /grok:status <id>."
 };
 
 export function classifyFailure({

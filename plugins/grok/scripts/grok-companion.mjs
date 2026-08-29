@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { tokenize, parseFlags } from "./lib/args.mjs";
@@ -18,7 +18,7 @@ import {
   validateModel
 } from "./lib/grokcli.mjs";
 import { findNewerInstalledVersion, readPluginVersion } from "./lib/plugin-meta.mjs";
-import { terminateProcessTree } from "./lib/process.mjs";
+import { isProcessAlive, terminateProcessTree } from "./lib/process.mjs";
 import { hasReviewVerdict, splitFinalOutput } from "./lib/output.mjs";
 import {
   loadHeadlessPreamble,
@@ -59,18 +59,21 @@ import {
   resolveCacheFile,
   resolveResumeCandidate,
   resolveJobLogFile,
+  resolveJobInputFile,
   resolveJobPromptFile,
   resolveStateDir,
   setConfig,
   STATE_OWNER,
   UNREADABLE_STORE_CODE,
   upsertJob,
+  writeJobInputFile,
   writeJobFile
 } from "./lib/state.mjs";
 import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "..");
+const JOB_WORKER_PATH = path.join(SCRIPT_DIR, "job-worker.mjs");
 const PLUGIN_VERSION = readPluginVersion(ROOT_DIR);
 const REVIEW_SCHEMA_PATH = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
 const REVIEW_RULES =
@@ -85,6 +88,24 @@ const SETUP_GUIDANCE =
 const WRITE_REQUEST_FLAGS = ["--write", "--yolo", "--always-approve"];
 const STATUS_WAIT_POLL_MS = 2000;
 const STATUS_WAIT_DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+const WORKER_ACK_TIMEOUT_MS = 5_000;
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+let inFlightChildPid = null;
+let receivedWorkerSignal = null;
+let workerSignalHandlersInstalled = false;
+
+function installWorkerSignalHandlers() {
+  if (workerSignalHandlersInstalled) return;
+  workerSignalHandlersInstalled = true;
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.on(signal, () => {
+      receivedWorkerSignal = signal;
+      if (Number.isInteger(inFlightChildPid) && inFlightChildPid > 1) {
+        terminateProcessTree(inFlightChildPid);
+      }
+    });
+  }
+}
 
 // Every subcommand answers `--help` itself. Before this, `--help` was not a
 // declared flag, so it fell into the free text: `task --help` became the prompt
@@ -129,7 +150,11 @@ const SUBCOMMAND_USAGE = {
     "  --model <m>           passed through as `grok -m`; `fast`/`composer` map to grok-composer-2.5-fast",
     "  --effort <e>          passed through as `grok --reasoning-effort`",
     "  --max-turns <n>       passed through as `grok --max-turns` (this runtime sets no default)",
-    "  --timeout-ms <ms>     hard deadline for this run (default 15m; also GROK_COMPANION_RUN_TIMEOUT_MS)",
+    "  --kill-after-ms <ms>  hard provider deadline (default 15m; also GROK_COMPANION_RUN_TIMEOUT_MS)",
+    "  --wait-timeout-ms <ms> foreground observation budget; expiry leaves the job running",
+    "  --background          submit to a detached worker and return jobId",
+    "  --wait                explicitly select foreground observation (the default)",
+    "  --timeout-ms <ms>     deprecated alias for --kill-after-ms; removed next minor",
     "  --resume-last         continue the most recent resumable Grok thread for this repository",
     "  --json-schema <s>     ask Grok for JSON matching this schema (file path or inline JSON)",
     "  --expect-json         fail the run when the answer carries no machine-readable object",
@@ -138,7 +163,7 @@ const SUBCOMMAND_USAGE = {
   ],
   review: [
     "Usage: grok-companion review [--base <ref>] [--scope auto|working-tree|branch] [--threat-model <text>]",
-    "                            [--timeout-ms <ms>] [--json]",
+    "                            [--kill-after-ms <ms>] [--wait-timeout-ms <ms>] [--background|--wait] [--json]",
     "",
     "Runs a read-only Grok review of local git changes and renders the structured verdict.",
     "  --threat-model <text>  the operating environment findings are judged against, e.g.",
@@ -147,22 +172,24 @@ const SUBCOMMAND_USAGE = {
   ],
   "adversarial-review": [
     "Usage: grok-companion adversarial-review [--base <ref>] [--scope auto|working-tree|branch]",
-    "                                         [--threat-model <text>] [--timeout-ms <ms>] [--json] [focus text]",
+    "                                         [--threat-model <text>] [--kill-after-ms <ms>] [--background|--wait] [--json] [focus text]",
     "",
     "Runs a read-only adversarial Grok review of local git changes."
   ],
   status: [
-    "Usage: grok-companion status [job-id] [--all] [--wait] [--timeout-ms <ms>] [--json]",
+    "Usage: grok-companion status [job-id] [--all] [--wait] [--wait-timeout-ms <ms>] [--json]",
     "",
-    "Without a job id, lists this session's jobs (--all for every job in this repository)."
+    "Without a job id, lists this session's jobs (--all for every job in this repository).",
+    "Legacy --timeout-ms maps to --wait-timeout-ms for this release and is removed next minor."
   ],
   result: [
-    "Usage: grok-companion result [job-id] [--json] [--raw]",
+    "Usage: grok-companion result [job-id] [--wait] [--wait-timeout-ms <ms>] [--json] [--raw]",
     "",
     "Prints the stored output of a finished job; defaults to the most recent finished job.",
-    "  --raw   print Grok's own output only, with no rendering and no job footer"
+    "  --raw   print Grok's own output only, with no rendering and no job footer",
+    "Legacy --timeout-ms maps to --wait-timeout-ms for this release and is removed next minor."
   ],
-  cancel: ["Usage: grok-companion cancel [job-id]", "", "Terminates a running Grok job and its process tree."],
+  cancel: ["Usage: grok-companion cancel [job-id] [--json]", "", "Idempotently terminates a running Grok job and its process tree."],
   "task-resume-candidate": [
     "Usage: grok-companion task-resume-candidate [--json]",
     "",
@@ -198,10 +225,12 @@ const TASK_VALUE_FLAGS = [
   "--max-turns",
   "--json-schema",
   "--timeout-ms",
+  "--kill-after-ms",
+  "--wait-timeout-ms",
   "--permission-mode"
 ];
-const REVIEW_VALUE_FLAGS = ["--base", "--scope", "--timeout-ms", "--threat-model"];
-const STATUS_VALUE_FLAGS = ["--timeout-ms"];
+const REVIEW_VALUE_FLAGS = ["--base", "--scope", "--timeout-ms", "--kill-after-ms", "--wait-timeout-ms", "--threat-model"];
+const STATUS_VALUE_FLAGS = ["--timeout-ms", "--wait-timeout-ms"];
 const TRANSFER_VALUE_FLAGS = ["--source"];
 
 function print(text) {
@@ -238,6 +267,62 @@ function resolveRunTimeoutMs(cwd, flagValue) {
     }
   }
   return DEFAULT_RUN_TIMEOUT_MS;
+}
+
+function positiveIntegerFlag(flags, name, fallback) {
+  const raw = flags.get(name);
+  if (raw === undefined) return { value: fallback };
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return { error: `${name} must be a positive integer number of milliseconds (got ${raw}).` };
+  return { value };
+}
+
+function resolvePersistentOptions(cwd, flags) {
+  const background = flags.has("--background");
+  if (background && flags.has("--wait")) return { error: "Pass either --background or --wait, not both." };
+  if (background && flags.has("--wait-timeout-ms")) return { error: "--wait-timeout-ms cannot be used with --background because the submitter does not wait." };
+  if (flags.has("--timeout-ms") && flags.has("--kill-after-ms")) return { error: "Pass either deprecated --timeout-ms or --kill-after-ms, not both." };
+  const fallback = resolveRunTimeoutMs(cwd, undefined);
+  const kill = positiveIntegerFlag(flags, flags.has("--kill-after-ms") ? "--kill-after-ms" : "--timeout-ms", fallback);
+  if (kill.error) return kill;
+  const wait = positiveIntegerFlag(flags, "--wait-timeout-ms", STATUS_WAIT_DEFAULT_TIMEOUT_MS);
+  if (wait.error) return wait;
+  const warnings = [];
+  if (flags.has("--timeout-ms")) {
+    const warning = "--timeout-ms is deprecated for task/review; use --kill-after-ms. It will be removed in the next minor release.";
+    warnings.push(warning);
+    process.stderr.write(`grok-companion: warning: ${warning}\n`);
+  }
+  return { background, waitTimeoutMs: wait.value, killAfterMs: kill.value, warnings };
+}
+
+function resolveObserverOptions(flags) {
+  if (flags.has("--timeout-ms") && flags.has("--wait-timeout-ms")) return { error: "Pass either deprecated --timeout-ms or --wait-timeout-ms, not both." };
+  if ((flags.has("--timeout-ms") || flags.has("--wait-timeout-ms")) && !flags.has("--wait")) return { error: "--wait-timeout-ms/--timeout-ms requires --wait." };
+  const wait = positiveIntegerFlag(flags, flags.has("--wait-timeout-ms") ? "--wait-timeout-ms" : "--timeout-ms", STATUS_WAIT_DEFAULT_TIMEOUT_MS);
+  if (wait.error) return wait;
+  const warnings = [];
+  if (flags.has("--timeout-ms")) {
+    const warning = "--timeout-ms is deprecated for status/result; use --wait-timeout-ms. It will be removed in the next minor release.";
+    warnings.push(warning);
+    process.stderr.write(`grok-companion: warning: ${warning}\n`);
+  }
+  return { waitTimeoutMs: wait.value, warnings };
+}
+
+function isTerminalJob(job) {
+  if (!job || !TERMINAL_STATUSES.has(job.status)) return false;
+  if (job.failureCode === "worker_error" && isProcessAlive(Number(job.workerPid))) return false;
+  return true;
+}
+
+function publicJob(job) {
+  if (!job) return null;
+  return { ...job, provider: "grok", terminal: isTerminalJob(job), resultComplete: job.resultComplete ?? false, killAfterMs: job.killAfterMs ?? DEFAULT_RUN_TIMEOUT_MS, deadlineAt: job.deadlineAt ?? null };
+}
+
+function nextActions(jobId) {
+  return { status: `grok-companion.mjs status ${jobId} --json`, result: `grok-companion.mjs result ${jobId} --wait --json`, cancel: `grok-companion.mjs cancel ${jobId} --json` };
 }
 
 // A run refused before it starts, because the last one failed for a reason
@@ -341,7 +426,7 @@ function loadJsonSchemaArgument(value) {
   }
 }
 
-async function executeJob({
+export async function runPreparedJob({
   kind,
   cwd,
   grokOptions,
@@ -351,9 +436,12 @@ async function executeJob({
   expectJson = false,
   warnings = [],
   timeoutMs = null,
-  announce = null
+  announce = null,
+  jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv"),
+  workerPid = process.pid
 }) {
-  const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
+  installWorkerSignalHandlers();
+  receivedWorkerSignal = null;
   const logFile = resolveJobLogFile(cwd, jobId);
   // The prompt is handed to grok as a file so no shell, tokenizer or clap
   // parser can rewrite it on the way in (SPEC G2). It is pruned with the job.
@@ -368,7 +456,12 @@ async function executeJob({
     id: jobId,
     kind,
     status: "running",
+    provider: "grok",
+    schemaVersion: 2,
+    origin: process.env.GROK_COMPANION_JOB_ORIGIN ?? null,
+    diffHash: process.env.GROK_COMPANION_DIFF_HASH ?? null,
     cwd,
+    workerPid,
     sessionId: claudeSessionId(),
     model,
     effort,
@@ -377,7 +470,9 @@ async function executeJob({
     stateDir: resolveStateDir(cwd),
     runtimeVersion: PLUGIN_VERSION,
     warnings,
-    startedAt: new Date().toISOString()
+    startedAt: new Date().toISOString(),
+    killAfterMs: timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
+    deadlineAt: new Date(Date.now() + (timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)).toISOString()
   });
 
   // The handle goes out before the run starts. Claude Code moves a Bash call to
@@ -392,9 +487,13 @@ async function executeJob({
       cwd,
       logFile,
       timeoutMs: timeoutMs ?? undefined,
-      onSpawn: (child) => upsertJob(cwd, { id: jobId, childPid: child.pid })
+      onSpawn: (child) => {
+        inFlightChildPid = child.pid;
+        upsertJob(cwd, { id: jobId, childPid: child.pid });
+      }
     }
   );
+  inFlightChildPid = null;
 
   // Warnings raised while building the argv (e.g. a CLI that does not declare
   // `--deny`, which degrades the read-only guarantee) are only known once the
@@ -433,7 +532,13 @@ async function executeJob({
   // only (never from Grok's own answer text). (SPEC G5)
   const failure = ok
     ? null
-    : classifyFailure({
+    : receivedWorkerSignal
+      ? {
+          code: "interrupted",
+          retryable: true,
+          guidance: `The detached worker received ${receivedWorkerSignal}; partial output and any Grok session id were saved. Resume or submit a new job.`
+        }
+      : classifyFailure({
         exitCode: outcome.exitCode,
         spawnError: outcome.spawnError,
         stderrTail: outcome.stderrTail,
@@ -519,12 +624,14 @@ async function executeJob({
     // after the fact, and the most consequential thing about a write run.
     permissionMode: outcome.permissionMode ?? null,
     timedOut: Boolean(outcome.timedOut),
+    interruptedSignal: receivedWorkerSignal,
     durationMs: outcome.durationMs
   };
 
   // `cancel` (or session teardown) may have marked the job while grok was
   // being killed; that terminal state wins over the exit-code verdict.
-  const wasCancelled = findJob(cwd, jobId)?.status === "cancelled";
+  const currentJob = findJob(cwd, jobId);
+  const wasCancelled = currentJob?.status === "cancelled" || Boolean(currentJob?.cancelRequestedAt);
   const job = {
     id: jobId,
     kind,
@@ -569,7 +676,72 @@ async function executeJob({
   writeJobFile(cwd, jobId, payload);
   upsertJob(cwd, job);
 
-  return { ok, jobId, job: fullJob, payload };
+  return { ok, outputState: ok ? "completed" : "failed", jobId, job: fullJob, payload };
+}
+
+function pendingPayload(kind, waitExpired = false) {
+  return { kind, warnings: [], resultComplete: false, rawOutput: "", finalText: "", structuredOutput: null, outputState: "running", outputStateReason: waitExpired ? "observer-wait-expired" : "background-submitted", timedOut: false };
+}
+
+async function waitForJob(cwd, jobId, predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let job = findJob(cwd, jobId);
+  while (!predicate(job) && Date.now() < deadline) {
+    await sleep(100);
+    job = findJob(cwd, jobId) ?? job;
+  }
+  return job;
+}
+
+async function executeJob(prepared) {
+  const persistence = prepared.persistentOptions;
+  if (!persistence) return runPreparedJob(prepared);
+  const { kind, cwd, promptPreview, timeoutMs } = prepared;
+  const jobId = generateJobId(kind === "task" ? "task" : kind === "review" ? "review" : "adv");
+  const logFile = resolveJobLogFile(cwd, jobId);
+  upsertJob(cwd, {
+    id: jobId, kind, provider: "grok", schemaVersion: 2,
+    origin: process.env.GROK_COMPANION_JOB_ORIGIN ?? null,
+    diffHash: process.env.GROK_COMPANION_DIFF_HASH ?? null,
+    status: "queued", cwd,
+    sessionId: claudeSessionId(), promptPreview: describePrompt(promptPreview, 160), logFile,
+    stateDir: resolveStateDir(cwd), runtimeVersion: PLUGIN_VERSION, warnings: prepared.warnings ?? [],
+    createdAt: new Date().toISOString(), workerPid: null, childPid: null,
+    killAfterMs: timeoutMs, deadlineAt: null, resultComplete: false
+  });
+  writeJobInputFile(cwd, jobId, { prepared: { ...prepared, persistentOptions: undefined, announce: null } });
+  let worker;
+  try {
+    worker = spawn(process.execPath, [JOB_WORKER_PATH, jobId], { cwd, env: process.env, detached: true, stdio: "ignore" });
+    worker.unref();
+    upsertJob(cwd, { id: jobId, workerPid: worker.pid });
+  } catch (error) {
+    try { fs.unlinkSync(resolveJobInputFile(cwd, jobId)); } catch {}
+    const message = error instanceof Error ? error.message : String(error);
+    const payload = { ...pendingPayload(kind), outputState: "failed", outputStateReason: "worker-start-failed", failure: { code: "worker_start_failed", retryable: false }, stderrTail: message, rendered: `Grok ${kind} job failed before the provider started.\n${message}` };
+    writeJobFile(cwd, jobId, payload);
+    upsertJob(cwd, { id: jobId, status: "failed", failureCode: "worker_start_failed", endedAt: new Date().toISOString(), summary: message });
+    return { ok: false, outputState: "failed", jobId, job: findJob(cwd, jobId), payload };
+  }
+  if (prepared.asJson) process.stderr.write(`Job: ${jobId} (running)\n`);
+  else print(`Job: ${jobId} (running)`);
+
+  let job = await waitForJob(cwd, jobId, (candidate) => Boolean(candidate?.workerClaimedAt) || isTerminalJob(candidate), WORKER_ACK_TIMEOUT_MS);
+  if (!job?.workerClaimedAt && !isTerminalJob(job)) {
+    if (isProcessAlive(worker.pid)) terminateProcessTree(worker.pid);
+    const message = `detached worker did not claim job within ${WORKER_ACK_TIMEOUT_MS}ms`;
+    const payload = { ...pendingPayload(kind), outputState: "failed", outputStateReason: "worker-start-failed", failure: { code: "worker_start_failed", retryable: false }, stderrTail: message };
+    writeJobFile(cwd, jobId, payload);
+    upsertJob(cwd, { id: jobId, status: "failed", failureCode: "worker_start_failed", endedAt: new Date().toISOString(), summary: message });
+    return { ok: false, outputState: "failed", jobId, job: findJob(cwd, jobId), payload };
+  }
+  if (persistence.background && !isTerminalJob(job)) {
+    return { ok: true, outputState: "running", jobId, job, payload: pendingPayload(kind), dispatched: true, wait: { requested: false, timeoutMs: persistence.waitTimeoutMs, expired: false } };
+  }
+  if (!isTerminalJob(job)) job = await waitForJob(cwd, jobId, isTerminalJob, persistence.waitTimeoutMs);
+  if (!isTerminalJob(job)) return { ok: true, outputState: "running", jobId, job, payload: pendingPayload(kind, true), dispatched: true, wait: { requested: true, timeoutMs: persistence.waitTimeoutMs, expired: true } };
+  const payload = readJobFile(cwd, jobId) ?? pendingPayload(kind);
+  return { ok: job.status === "completed", outputState: job.status === "completed" ? "completed" : "failed", jobId, job, payload, dispatched: true, wait: { requested: true, timeoutMs: persistence.waitTimeoutMs, expired: false } };
 }
 
 // The prompt must reach Grok byte for byte, so the two file-based input modes
@@ -722,6 +894,13 @@ async function commandTask(tokens) {
   }
 
   const cwd = process.cwd();
+  const persistence = resolvePersistentOptions(cwd, flags);
+  if (persistence.error) {
+    print(persistence.error);
+    process.exitCode = 1;
+    return;
+  }
+  warnings.push(...persistence.warnings);
   if (flags.has("--read-only") && askedToWrite) {
     // Contradictory, and resolving it in silence is how a caller ends up
     // believing it got a write run.
@@ -768,7 +947,7 @@ async function commandTask(tokens) {
     }
   }
 
-  const { ok, jobId, payload } = await executeJob({
+  const { ok, jobId, payload, job, wait, outputState, dispatched } = await executeJob({
     kind: "task",
     cwd,
     model: flags.get("--model") ?? null,
@@ -776,8 +955,9 @@ async function commandTask(tokens) {
     promptPreview: taskText,
     expectJson: flags.has("--expect-json"),
     warnings,
-    timeoutMs: resolveRunTimeoutMs(cwd, flags.get("--timeout-ms")),
-    announce: makeAnnouncer(asJson),
+    timeoutMs: persistence.killAfterMs,
+    asJson,
+    persistentOptions: persistence,
     grokOptions: {
       prompt: taskText,
       model: flags.get("--model") ?? null,
@@ -809,8 +989,13 @@ async function commandTask(tokens) {
   const emittedWarnings = payload.warnings ?? [];
   if (asJson) {
     printJson({
+      schemaVersion: 2,
       ok,
       jobId,
+      job: publicJob(job ?? findJob(cwd, jobId)),
+      wait: wait ?? { requested: true, timeoutMs: persistence.waitTimeoutMs, expired: false },
+      nextAction: nextActions(jobId),
+      outputState,
       resultComplete: payload.resultComplete,
       // The answer, the machine-readable part of it, and the prose around that
       // part — the caller no longer has to grep stdout for a JSON object.
@@ -830,9 +1015,9 @@ async function commandTask(tokens) {
     for (const warning of emittedWarnings) {
       process.stderr.write(`grok-companion: ${warning}\n`);
     }
-    print(payload.rendered);
+    print(payload.rendered ?? `Job ${jobId} is still running. Retrieve it with /grok:result ${jobId} --wait --wait-timeout-ms ${persistence.waitTimeoutMs}.`);
   }
-  if (!ok) {
+  if (!ok && !(dispatched && outputState === "running")) {
     process.exitCode = 1;
   }
 }
@@ -862,6 +1047,13 @@ async function commandReview(tokens, { adversarial }) {
   const warnings = availabilityWarnings(availability);
 
   const cwd = process.cwd();
+  const persistence = resolvePersistentOptions(cwd, flags);
+  if (persistence.error) {
+    print(persistence.error);
+    process.exitCode = 1;
+    return;
+  }
+  warnings.push(...persistence.warnings);
   let reviewInput;
   try {
     reviewInput = collectReviewInput(cwd, {
@@ -892,12 +1084,13 @@ async function commandReview(tokens, { adversarial }) {
     THREAT_MODEL: (flags.get("--threat-model") ?? "").trim() || THREAT_MODEL_UNSPECIFIED
   });
 
-  const { ok, payload } = await executeJob({
+  const { ok, jobId, payload, job, wait, outputState, dispatched } = await executeJob({
     kind: adversarial ? "adversarial-review" : "review",
     cwd,
     warnings,
-    timeoutMs: resolveRunTimeoutMs(cwd, flags.get("--timeout-ms")),
-    announce: makeAnnouncer(asJson),
+    timeoutMs: persistence.killAfterMs,
+    asJson,
+    persistentOptions: persistence,
     promptPreview: adversarial
       ? `adversarial review of ${reviewInput.label}${focus ? `: ${focus}` : ""}`
       : `review of ${reviewInput.label}`,
@@ -915,7 +1108,13 @@ async function commandReview(tokens, { adversarial }) {
   const emittedWarnings = payload.warnings ?? [];
   if (asJson) {
     printJson({
+      schemaVersion: 2,
       ok,
+      jobId,
+      job: publicJob(job ?? findJob(cwd, jobId)),
+      wait: wait ?? { requested: true, timeoutMs: persistence.waitTimeoutMs, expired: false },
+      nextAction: nextActions(jobId),
+      outputState,
       // SPEC X2: a verdict reached without inspecting anything is not a review.
       resultComplete: payload.resultComplete,
       evidence: payload.evidence,
@@ -928,9 +1127,9 @@ async function commandReview(tokens, { adversarial }) {
     for (const warning of emittedWarnings) {
       process.stderr.write(`grok-companion: ${warning}\n`);
     }
-    print(payload.rendered);
+    print(payload.rendered ?? `Job ${jobId} is still running. Retrieve it with /grok:result ${jobId} --wait --wait-timeout-ms ${persistence.waitTimeoutMs}.`);
   }
-  if (!ok) {
+  if (!ok && !(dispatched && outputState === "running")) {
     process.exitCode = 1;
   }
 }
@@ -1425,7 +1624,7 @@ function sleep(ms) {
 }
 
 async function commandStatus(tokens) {
-  const { flags, rest } = parseFlags(tokens, {
+  const { flags, rest, errors } = parseFlags(tokens, {
     valueFlags: STATUS_VALUE_FLAGS,
     booleanFlags: ["--json", "--all", "--wait", ...HELP_FLAGS]
   });
@@ -1433,6 +1632,7 @@ async function commandStatus(tokens) {
     printSubcommandHelp("status");
     return;
   }
+  if (errors.length > 0) { print(`Invalid arguments: ${errors.join("; ")}`); process.exitCode = 1; return; }
   const cwd = process.cwd();
   // A `running` record whose worker is gone is closed out before anything is
   // reported, so status never shows a job that nothing will ever finish.
@@ -1446,9 +1646,11 @@ async function commandStatus(tokens) {
       process.exitCode = 1;
       return;
     }
+    const observer = resolveObserverOptions(flags);
+    if (observer.error) { print(observer.error); process.exitCode = 1; return; }
+    let waitExpired = false;
     if (flags.has("--wait")) {
-      const timeoutMs = Number(flags.get("--timeout-ms")) || STATUS_WAIT_DEFAULT_TIMEOUT_MS;
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + observer.waitTimeoutMs;
       while ((job.status === "running" || job.status === "queued") && Date.now() < deadline) {
         await sleep(STATUS_WAIT_POLL_MS);
         // Reconciled on every poll, not just once before the loop. A worker that
@@ -1460,10 +1662,11 @@ async function commandStatus(tokens) {
         reconcileOrphanJobs(cwd);
         job = findJob(cwd, jobId) ?? job;
       }
+      waitExpired = !isTerminalJob(job);
     }
     const payload = readJobFile(cwd, jobId);
     if (flags.has("--json")) {
-      printJson({ job, hasResult: Boolean(payload) });
+      printJson({ schemaVersion: 2, jobId: job.id, job: publicJob(job), hasResult: Boolean(payload), resultComplete: payload?.resultComplete ?? job.resultComplete ?? false, wait: { requested: flags.has("--wait"), timeoutMs: observer.waitTimeoutMs, expired: waitExpired }, warnings: observer.warnings, nextAction: nextActions(job.id) });
     } else {
       print(renderJobDetail(job, payload, readLogTail(job.logFile)));
     }
@@ -1481,17 +1684,24 @@ async function commandStatus(tokens) {
   }
 }
 
-function commandResult(tokens) {
-  const { flags, rest } = parseFlags(tokens, { booleanFlags: ["--json", "--raw", ...HELP_FLAGS] });
+async function commandResult(tokens) {
+  const { flags, rest, errors } = parseFlags(tokens, { valueFlags: STATUS_VALUE_FLAGS, booleanFlags: ["--json", "--raw", "--wait", ...HELP_FLAGS] });
   if (wantsHelp(flags)) {
     printSubcommandHelp("result");
     return;
   }
+  if (errors.length > 0) { print(`Invalid arguments: ${errors.join("; ")}`); process.exitCode = 1; return; }
   const cwd = process.cwd();
   reconcileOrphanJobs(cwd);
-  const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
-    ["completed", "failed"].includes(candidate.status)
+  const wantsWait = flags.has("--wait");
+  const observer = resolveObserverOptions(flags);
+  if (observer.error) { print(observer.error); process.exitCode = 1; return; }
+  let job = pickJob(cwd, rest[0] ?? null, (candidate) =>
+    wantsWait ? ["completed", "failed", "running", "queued"].includes(candidate.status) : ["completed", "failed"].includes(candidate.status)
   );
+  if (job && wantsWait && !isTerminalJob(job)) {
+    job = await waitForJob(cwd, job.id, isTerminalJob, observer.waitTimeoutMs);
+  }
 
   if (!job) {
     print(
@@ -1505,6 +1715,12 @@ function commandResult(tokens) {
 
   const payload = readJobFile(cwd, job.id);
   if (!payload) {
+    const expired = wantsWait && !isTerminalJob(job);
+    if (flags.has("--json")) {
+      printJson({ schemaVersion: 2, jobId: job.id, job: publicJob(job), payload: null, resultComplete: false, wait: { requested: wantsWait, timeoutMs: observer.waitTimeoutMs, expired }, warnings: observer.warnings, nextAction: nextActions(job.id) });
+      process.exitCode = 1;
+      return;
+    }
     if (job.status === "running" || job.status === "queued") {
       print(`Job ${job.id} is still ${job.status}. Check /grok:status ${job.id} for progress.`);
     } else {
@@ -1521,7 +1737,7 @@ function commandResult(tokens) {
   }
 
   if (flags.has("--json")) {
-    printJson({ job, payload: { ...payload, rendered: undefined } });
+    printJson({ schemaVersion: 2, jobId: job.id, job: publicJob(job), payload: { ...payload, rendered: undefined }, resultComplete: payload.resultComplete ?? job.resultComplete ?? false, wait: { requested: wantsWait, timeoutMs: observer.waitTimeoutMs, expired: false }, warnings: observer.warnings, nextAction: nextActions(job.id) });
   } else if (flags.has("--raw")) {
     // Grok's own output, nothing added: for callers that pipe this into a
     // parser and were otherwise re-deriving it from the rendered view.
@@ -1532,11 +1748,12 @@ function commandResult(tokens) {
 }
 
 function commandCancel(tokens) {
-  const { flags, rest } = parseFlags(tokens, { booleanFlags: [...HELP_FLAGS] });
+  const { flags, rest, errors } = parseFlags(tokens, { booleanFlags: ["--json", ...HELP_FLAGS] });
   if (wantsHelp(flags)) {
     printSubcommandHelp("cancel");
     return;
   }
+  if (errors.length > 0) { print(`Invalid arguments: ${errors.join("; ")}`); process.exitCode = 1; return; }
   const cwd = process.cwd();
   reconcileOrphanJobs(cwd);
   const job = pickJob(cwd, rest[0] ?? null, (candidate) =>
@@ -1549,17 +1766,27 @@ function commandCancel(tokens) {
     return;
   }
   if (!["running", "queued"].includes(job.status)) {
-    print(`Job ${job.id} is already ${job.status}; nothing to cancel.`);
+    if (flags.has("--json")) printJson({ schemaVersion: 2, jobId: job.id, job: publicJob(job), changed: false, warnings: [], nextAction: nextActions(job.id) });
+    else print(`Job ${job.id} is already ${job.status}; nothing to cancel.`);
     return;
   }
 
-  const terminated = terminateProcessTree(job.childPid ?? Number.NaN);
+  const cancelRequestedAt = new Date().toISOString();
+  upsertJob(cwd, { id: job.id, cancelRequestedAt });
+  const terminated = terminateProcessTree(job.childPid ?? job.workerPid ?? Number.NaN);
   upsertJob(cwd, {
     id: job.id,
     status: "cancelled",
-    endedAt: new Date().toISOString(),
+    resultComplete: false,
+    cancelRequestedAt,
+    endedAt: cancelRequestedAt,
     summary: "cancelled by user"
   });
+  const cancelled = findJob(cwd, job.id);
+  if (flags.has("--json")) {
+    printJson({ schemaVersion: 2, jobId: job.id, job: publicJob(cancelled), changed: true, signalSent: terminated, warnings: [], nextAction: nextActions(job.id) });
+    return;
+  }
   print(
     terminated
       ? `Cancelled job ${job.id}.`
@@ -1736,12 +1963,12 @@ function commandHelp() {
       "",
       "Subcommands:",
       "  setup [--json] [--enable-review-gate|--disable-review-gate]",
-      "  task [--json] [--model <m>] [--effort <e>] [--write|--read-only] [--resume-last]",
+      "  task [--json] [--background|--wait] [--kill-after-ms <ms>] [--wait-timeout-ms <ms>] [--model <m>] [--write|--read-only] [--resume-last]",
       "       [--prompt-file <path> | --prompt-stdin | <task text>]",
       "  review [--base <ref>] [--scope auto|working-tree|branch]",
       "  adversarial-review [--base <ref>] [--scope ...] [focus text]",
-      "  status [job-id] [--all] [--wait] [--timeout-ms <ms>] [--json]",
-      "  result [job-id] [--json]",
+      "  status [job-id] [--all] [--wait] [--wait-timeout-ms <ms>] [--json]",
+      "  result [job-id] [--wait] [--wait-timeout-ms <ms>] [--json]",
       "  cancel [job-id]",
       "  task-resume-candidate [--json]",
       "  transfer [--source <claude-jsonl>]",
@@ -1753,6 +1980,10 @@ function commandHelp() {
       "                      adversarial-review read it only before the subcommand or among",
       "                      their leading options: past that point everything is prompt text,",
       "                      which is left verbatim.",
+      "",
+      "--kill-after-ms bounds provider execution; --wait-timeout-ms only bounds observation.",
+      "The deprecated --timeout-ms alias maps by context and is removed next minor.",
+      "--background uses a detached worker; SessionEnd and caller timeouts do not cancel it.",
       "",
       "Run `<subcommand> --help` for the full option list of any subcommand."
     ].join("\n")
@@ -1921,7 +2152,7 @@ async function dispatch(subcommand, tokens) {
   }
 }
 
-main().catch((error) => {
+if (process.env.GROK_COMPANION_JOB_WORKER !== "1") main().catch((error) => {
   if (isForeignStoreError(error)) {
     print(describeForeignStore(error));
     process.exitCode = 1;
