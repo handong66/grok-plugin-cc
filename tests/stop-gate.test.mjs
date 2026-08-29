@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
-import { makeFakeEnv, makeTempGitRepo, runCompanion, runStopGateHook } from "./helpers.mjs";
+import { makeFakeEnv, makeTempGitRepo, runCompanion, runStopGateHook, sentPrompt } from "./helpers.mjs";
+import { collectReviewInput } from "../plugins/grok/scripts/lib/git.mjs";
 
 // The stop gate is the fail-closed surface: it is the only path that can hold a
 // session open, it was 100% broken by the NotebookEdit deny rule, and G3 changed
@@ -30,6 +32,34 @@ function decisionOf(result) {
   const text = String(result.stdout ?? "").trim();
   return text ? JSON.parse(text) : null;
 }
+
+test("a running stop-gate job for the same submitted diff is reused", () => {
+  const fake = makeFakeEnv({ mode: "hang" });
+  const cwd = makeTempGitRepo();
+  enableGate(fake.env, cwd);
+  const snapshot = collectReviewInput(cwd, { scope: "auto" }).input;
+  const diffHash = createHash("sha256").update(`no-head\0${snapshot}`).digest("hex");
+  const env = {
+    ...fake.env,
+    GROK_COMPANION_JOB_ORIGIN: "stop-gate",
+    GROK_COMPANION_DIFF_HASH: diffHash
+  };
+  const submitted = runCompanion(
+    ["task", "--background", "--json", "--kill-after-ms", "20000", "--write", "existing gate"],
+    { env, cwd }
+  );
+  assert.equal(submitted.status, 0, submitted.stderr);
+  const jobId = JSON.parse(submitted.stdout).jobId;
+
+  const result = runStopGateHook(hookInput(cwd), { env: fake.env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, new RegExp(jobId));
+  const jobs = JSON.parse(runCompanion(["status", "--all", "--json"], { env: fake.env, cwd }).stdout).jobs;
+  assert.equal(jobs.length, 1, "the hook must not submit a duplicate job for the same diff");
+  assert.equal(jobs[0].origin, "stop-gate");
+  assert.equal(jobs[0].diffHash, diffHash);
+  runCompanion(["cancel", jobId], { env: fake.env, cwd });
+});
 
 test("an inconclusive auth probe no longer disables the stop gate", () => {
   // Before G3 the hook bailed on anything that was not a confirmed sign-in, so
@@ -70,6 +100,7 @@ test("an ALLOW verdict from the gate emits no decision", () => {
   const jobs = JSON.parse(runCompanion(["status", "--json", "--all"], { env: fake.env, cwd }).stdout).jobs;
   assert.equal(jobs.length, 1, "the silence must come from a review that ran, not from a skipped gate");
   assert.equal(jobs[0].status, "completed");
+  assert.match(sentPrompt(fake), /export const value = 42/, "the gate prompt must carry the submission-time diff snapshot");
 });
 
 test("an unambiguous 'not signed in' still disables the gate instead of blocking the stop", () => {

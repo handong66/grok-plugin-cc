@@ -20,6 +20,9 @@ const {
   resolveStateFile,
   resolveStateRoot,
   resolveJobPromptFile,
+  resolveJobInputFile,
+  writeJobInputFile,
+  claimJobInputFile,
   generateJobId,
   updateState,
   STATE_OWNER
@@ -29,6 +32,15 @@ const cwd = makeTempDir("grok-state-workspace");
 
 test("state dir lands under the namespaced data dir", () => {
   assert.ok(resolveStateDir(cwd).startsWith(process.env.GROK_COMPANION_DATA_DIR));
+});
+
+test("private job input is mode 0600 and can only be claimed once", () => {
+  const id = "grok-task-private-input";
+  writeJobInputFile(cwd, id, { prepared: { prompt: "secret" } });
+  assert.equal(fs.statSync(resolveJobInputFile(cwd, id)).mode & 0o777, 0o600);
+  assert.equal(claimJobInputFile(cwd, id).prepared.prompt, "secret");
+  assert.equal(fs.existsSync(resolveJobInputFile(cwd, id)), false);
+  assert.throws(() => claimJobInputFile(cwd, id), /ENOENT/);
 });
 
 test("upsertJob inserts then patches without losing fields", () => {
